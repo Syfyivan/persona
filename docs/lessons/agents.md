@@ -13,6 +13,10 @@ deliberately sending the same words again. A paste may already have been replace
 Its label and line count cannot authorize clearing. A queue receipt needs a new enqueue for this input.
 Only count replies on the visible turn. A late reply on an abandoned branch can still update retry metadata.
 
+An Agent waiting on a Monitor gets events after the takeback. Each starts a turn beside the withdrawn message, so that
+message is no longer the end of the transcript while its words still fill the box. Test a send after such an event, not
+only one straight after Escape.
+
 ## Run companion fixtures with and without the runtime package (#34520)
 
 An empty package hash can pass in a source checkout and fail during the handshake after packaging.
