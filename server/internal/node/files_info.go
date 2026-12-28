@@ -28,6 +28,9 @@ const maxInfoItems = fileinfo.MaxItems
 type fileOwner = larkgate.FileOwner
 
 func (n *Node) statDetail(asked, cwd string) PathStat {
+	if s, handled := n.statAgyProfileUserUpload(asked, cwd); handled {
+		return s
+	}
 	s := PathStat{Path: asked, Kind: "missing"}
 	p := n.resolvePath(asked, cwd)
 	if p == "" {
