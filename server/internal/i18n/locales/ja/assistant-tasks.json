@@ -239,5 +239,6 @@
   "placement_hit_cli_version_mismatch": "CLI バージョン {actual} は {required} を満たしません",
   "placement_hit_repo_missing": "必要なリポジトリ {required} が見つかりません",
   "placement_hit_egress_mismatch": "出口クラス {actual} が要求された {required} と一致しません",
-  "placement_hit_skill_fingerprint_mismatch": "共有スキル指紋 {actual} が要求された {required} と一致しません"
+  "placement_hit_skill_fingerprint_mismatch": "共有スキル指紋 {actual} が要求された {required} と一致しません",
+  "supervisor_delegate_only": "監督役：監督役を指定できるのはメイン会話または監督役の会話だけです"
 }

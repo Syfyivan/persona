@@ -35,4 +35,4 @@ func CheckPlanSupervisor(self, lead string, supervises bool, isMain func(string)
 	return lead, nil
 }
 
-var errSupervisorOnly = i18n.ErrEnglish("supervisor: only the main conversation or a supervisor may delegate")
+var errSupervisorOnly = i18n.ErrEnglish("assistant-tasks.supervisor_delegate_only")
