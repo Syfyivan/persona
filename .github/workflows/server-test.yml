@@ -6,12 +6,20 @@ on:
         description: 'Run the test shards; false runs only the build shard and the core-only install from packages'
         type: boolean
         default: true
+      packages:
+        description: 'Only go test these server packages (space-separated, ./internal/i18n ./internal/assistantwire); empty runs the jobs tests selects'
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       tests:
         description: 'Run the test shards; false runs only the build shard and the core-only install from packages'
         type: boolean
         default: true
+      packages:
+        description: 'Only go test these server packages (space-separated, ./internal/i18n ./internal/assistantwire); empty runs the jobs tests selects'
+        type: string
+        default: ''
 permissions:
   contents: read
 # The compile-only runs (CI's routine dispatch, tests: false) have a group of their own, so one never cancels a run with
@@ -22,7 +30,7 @@ concurrency:
 jobs:
   server:
     name: Server ${{ matrix.shard }}
-    if: inputs.tests
+    if: ${{ inputs.tests && !inputs.packages }}
     runs-on: ubuntu-latest
     # managers and core-managers were cancelled at 20 minutes in every run, so how long they take was never measured;
     # 60, as the compile-only job (#28119).
@@ -129,13 +137,52 @@ jobs:
             ~/.cache/go-build
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
+  # A run with packages set runs go test on those packages alone and neither of the other two jobs: one package's
+  # result in minutes, where a shard takes up to an hour and one that fails or times out early never reaches its later
+  # packages. It has no Postgres fixture and none of a shard's tools, so it is for packages that need neither. The
+  # input reaches the step through the environment and every word of it must be a package path under server/.
+  packages:
+    name: Server packages (named)
+    if: ${{ inputs.packages }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CI_SERVER_PACKAGES: ${{ inputs.packages }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: Go tests of the named packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r -a packages <<<"$CI_SERVER_PACKAGES"
+          if [ "${#packages[@]}" -eq 0 ]; then
+            echo "::error::packages names no package"
+            exit 2
+          fi
+          for package in "${packages[@]}"; do
+            if [[ ! $package =~ ^\./[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*(/\.\.\.)?$ ]]; then
+              echo "::error::not a server package path: $package"
+              exit 2
+            fi
+          done
+          GOFLAGS=$(sh scripts/test/go_trimpath.sh --test)
+          export GOFLAGS
+          cd server
+          go test -v -count=1 -timeout=15m "${packages[@]}"
+
   # CI's routine dispatch passes tests: false (ci.yml's server_tests): the server's compile checks still run every time
   # (the build shard: Windows build and vet, the build-tags programs, a build without each module, the core-only hub
   # smoke and the sample extensions) with the core-only install from packages, and no test shard. The test shards run
   # on a direct dispatch of this workflow (tests defaults to true) or with ci.yml's server_tests.
   build:
     name: Server ${{ matrix.shard }} (no tests)
-    if: ${{ !inputs.tests }}
+    if: ${{ !inputs.tests && !inputs.packages }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
