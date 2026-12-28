@@ -116,11 +116,17 @@ func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID 
 	boundCertainty := map[wireids.TodoID]assistantwire.PlanOverlapCertainty{}
 	boundHard := map[wireids.TodoID]bool{}
 	for _, todo := range eligible {
+		staleClosed := todo.DoneAt != nil && time.Since(*todo.DoneAt) > dispatchRecentClose
 		explicit := false
 		for _, token := range tokens {
 			if token == todo.ID {
-				explicit = true
+				if !staleClosed || s.todoStages(ctx)[todo.ID].Readonly {
+					explicit = true
+				}
 				break
+			}
+			if staleClosed {
+				continue
 			}
 			for _, agent := range todo.Agents {
 				if agent.DismissedAt == nil && agent.SessionID != "" &&
@@ -174,8 +180,17 @@ func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID 
 		hardIdentity = boundHard[id]
 	} else {
 		// Several IDs can be mentioned for context. Still check whether the proposed work overlaps a task.
+		// Exclude candidates already explicitly separated in distinct_from unless a strict read-only gate still applies.
+		stages := s.todoStages(ctx)
+		simEligible := make([]Todo, 0, len(eligible))
+		for _, cand := range eligible {
+			if dispatchmatch.Covered(cand.ID, distinct) && !(strictReadonly && stages[cand.ID].Readonly && !task.Readonly) {
+				continue
+			}
+			simEligible = append(simEligible, cand)
+		}
 		var found bool
-		todo, found = s.similarDispatch(ctx, task, request, eligible, background)
+		todo, found = s.similarDispatchFor(ctx, self, task, request, simEligible, background)
 		if !found {
 			return nil
 		}

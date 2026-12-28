@@ -10,6 +10,12 @@ import (
 
 // JudgeDispatch keeps resolution inside the existing end-to-end deadline.
 func (s *Component) JudgeDispatch(ctx context.Context, proposed string, candidates []dispatchmatch.SimilarityCandidate, background bool, resolveTimeout time.Duration, budget func(bool, string) time.Duration, maxTokens int) (string, bool, error) {
+	return s.JudgeDispatchProposal(ctx, dispatchmatch.SimilarityProposal{Subject: proposed}, candidates, background, resolveTimeout, budget, maxTokens)
+}
+
+// JudgeDispatchProposal evaluates a structured task proposal (including workspace metadata when known)
+// against ranked candidates inside the existing end-to-end deadline.
+func (s *Component) JudgeDispatchProposal(ctx context.Context, proposal dispatchmatch.SimilarityProposal, candidates []dispatchmatch.SimilarityCandidate, background bool, resolveTimeout time.Duration, budget func(bool, string) time.Duration, maxTokens int) (string, bool, error) {
 	start := time.Now()
 	ctx, j := s.BeginJudge(ctx, "dispatch_reuse", "first")
 	j.asked = true
@@ -23,7 +29,7 @@ func (s *Component) JudgeDispatch(ctx context.Context, proposed string, candidat
 	judgeCtx, cancel := context.WithDeadline(ctx, start.Add(budget(background, cfg.RunLauncher)))
 	defer cancel()
 	model = j.observe(model)
-	payload := dispatchmatch.MarshalSimilarityInput(proposed, candidates)
+	payload := dispatchmatch.MarshalSimilarityInputForProposal(proposal, candidates)
 	var result struct {
 		Candidate        int    `json:"candidate"`
 		ProposedEvidence string `json:"proposed_evidence"`
@@ -38,7 +44,7 @@ func (s *Component) JudgeDispatch(ctx context.Context, proposed string, candidat
 		j.Finish(err, "unjudged", false)
 		return "", false, err
 	}
-	matchedID, matched := dispatchmatch.VerifySimilarityMatch(proposed, candidates, result.Candidate, result.ProposedEvidence, result.ExistingEvidence)
+	matchedID, matched := dispatchmatch.VerifySimilarityMatchForProposal(proposal, candidates, result.Candidate, result.ProposedEvidence, result.ExistingEvidence)
 	j.Finish(nil, "judged", result.Candidate != 0 && !matched)
 	return matchedID, matched, nil
 }

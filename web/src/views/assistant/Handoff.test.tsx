@@ -1690,4 +1690,39 @@ describe("covered and superseded hand-offs (#21809)", () => {
     await show({ id: "ev-solo-spawned", conversation, at, kind: "task", ref: solo.id }, [solo], [w1, s1]);
     expect(cards().map((c) => c.dataset.handoffCard)).toEqual(["example-computer/worker-1"]);
   });
+
+  it("hides zero-dispatched pre-flight overlap rejection plans while keeping real launch failures visible", async () => {
+    const overlapPlan: TaskPlan = {
+      id: "plan-preflight-overlap",
+      conversation,
+      state: "started",
+      created_at: at,
+      tasks: [
+        { title: "Task A", prompt: "a", cwd: "/a", machine: "example-computer", error: "This work overlaps an existing task. Ask Persona to continue that task or explain what should run separately." },
+        { title: "Task B", prompt: "b", cwd: "/b", machine: "example-computer", error: "This work overlaps an existing task. Ask Persona to continue that task or explain what should run separately." },
+      ],
+    };
+    const realFailurePlan: TaskPlan = {
+      id: "plan-real-failure",
+      conversation,
+      state: "started",
+      created_at: "2026-11-10T08:01:00Z",
+      tasks: [
+        { title: "Task C", prompt: "c", cwd: "/c", machine: "example-computer", error: "launcher missing" },
+        { title: "Task D", prompt: "d", cwd: "/d", machine: "example-computer", error: "Desk Mac is offline" },
+      ],
+    };
+    getFeedState().plans[overlapPlan.id] = overlapPlan;
+    getFeedState().plans[realFailurePlan.id] = realFailurePlan;
+
+    await show({ id: "ev-overlap-only", conversation, at, kind: "plan", ref: overlapPlan.id }, [], []);
+    expect(host.querySelector("[data-handoff-group]")).toBeNull();
+    expect(cards()).toHaveLength(0);
+
+    await show({ id: "ev-real-failure", conversation, at: "2026-11-10T08:01:00Z", kind: "plan", ref: realFailurePlan.id }, [], []);
+    expect(head()?.textContent).toContain(t("assistant-tasks.multi_handoff_title", { count: 2 }));
+    expect(summaryEl()?.querySelector('[data-handoff-summary-state="failed"]')?.textContent).toBe(
+      t("assistant-tasks.multi_handoff_failed", { count: 2 }),
+    );
+  });
 });
