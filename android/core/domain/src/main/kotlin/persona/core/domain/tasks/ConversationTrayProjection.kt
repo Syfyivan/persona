@@ -150,10 +150,12 @@ fun withTrayRunning(
     for (item in shelved) taken += item.key
 
     val remainingParked = entries.parked.filterNot { it.key in taken }
+    // The hub took some Waiting rows into In progress: what is left is counted again by the one rule ([parkedCount]),
+    // so the assistant's own rechecks stay listed and uncounted here too.
     val updatedParkedCount = if (remainingParked.size == entries.parked.size) {
         entries.parkedCount
     } else {
-        trayTaskRoots(remainingParked, todos).values.toSet().size
+        parkedCount(remainingParked, todos)
     }
 
     return ConversationTrayRunning(

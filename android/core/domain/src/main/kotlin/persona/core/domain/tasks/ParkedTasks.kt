@@ -11,7 +11,33 @@ import java.util.Locale
 import persona.core.contracts.Todo
 import persona.core.contracts.generated.TodoWait
 import persona.core.contracts.generated.TodoWaitKind
+import persona.core.contracts.generated.TodoWaitParty
 import persona.core.contracts.parseTime
+
+/**
+ * An open task whose wait names the owner (`wait.party` owner): theirs to end, so it is a Needs you row and never a
+ * Waiting one (docs/assistant/todos.md "Typed waiting reason"). A wait that names no party, or one this app does not
+ * know, is not the owner's.
+ */
+fun Todo.ownerEndsWait(): Boolean = !isDone && !isCancelled && wait?.party == TodoWaitParty.Owner
+
+/**
+ * Waiting's number (the web's `parkedCount`, the hub's `selfRecheck`): its visible roots, each once, without what the
+ * assistant rechecks by itself at a set time. A row whose wait names the assistant, or a row with no wait of its own
+ * under a root that has one, asks nothing of anyone: it is listed and never counted. A row with a wait of its own that
+ * someone else or an event ends counts its root, once. A wait that names no party, or one this app does not know,
+ * counts as it always did.
+ */
+fun parkedCount(items: List<RunningEntry>, todos: List<Todo> = emptyList()): Int {
+    val roots = trayTaskRoots(items, todos)
+    val waits = HashMap<String, TodoWait?>(roots.size)
+    for (item in items) if (item is RunningEntry.Task) waits[item.todo.id] = item.todo.wait
+    val counted = HashSet<String>(roots.size)
+    for ((id, root) in roots) {
+        if ((waits[id] ?: waits[root])?.party != TodoWaitParty.Assistant) counted += root
+    }
+    return counted.size
+}
 
 /** A top-level parked task card together with any folded parked `part_of` descendants. */
 data class ParkedTaskGroup(

@@ -95,7 +95,11 @@ data class AssistantEntries(
     val parkedCount: Int = parked.size,
     /** Each running or shelved task's top-level In progress root id (`part_of` grouping or hub tray `root`, #25810). */
     val runningRoots: Map<String, String> = emptyMap(),
-)
+) {
+    /** Waiting's entry is there while it lists a row, counted or not (the assistant's own rechecks are listed and
+     *  never counted), and while its tray is open: an emptied tray stays reachable till it closes. */
+    fun showsParkedEntry(expanded: Boolean): Boolean = parked.isNotEmpty() || expanded
+}
 
 /** The one-hour interval used by earlier Android clients to escalate supervisor reviews. */
 const val REVIEW_OVERDUE_MS = 60 * 60 * 1000L
@@ -216,7 +220,7 @@ private fun Todo.runsLive(status: TriageStatus, lookup: (SessionKey) -> Session?
 
 /** The web's `todoRank` (what the user must act on first), on the triage status and its display state. */
 private fun Todo.entryRank(status: TriageStatus): Int {
-    if (waitsForOwner()) return 0
+    if (waitsForOwner() || ownerEndsWait()) return 0
     if (kind != "concern" && !isDone && acceptanceStands && (status in RESTING || status == TriageStatus.UsageLimit)) return 80
     val reviewRequired = supervision?.state == "pending_review" || openAsk != null || (kind != "concern" && delivery?.state == "live")
     if (reviewRequired && status in RESTING) return 20
@@ -297,12 +301,14 @@ fun assistantEntries(
             else !todo.isDone && (status == TriageStatus.NeedsYou || status == TriageStatus.Interrupted)
         val decision = todo.awaitsDecision(now)
         val deliveryApproval = todo.hold?.unblock == HoldUnblock.User
+        // A wait the owner ends is theirs under Needs you, once: never a Waiting row, and not dropped from both.
+        val ownerWait = todo.ownerEndsWait()
         when {
             asks.isNotEmpty() -> asking += NeedsYouEntry.Task(todo, status, asks)
-            waits || decision || deliveryApproval -> {
+            waits || decision || deliveryApproval || ownerWait -> {
                 // Only the review decision is hidden once dismissed (web `assistantEntries`, #8262): an Agent that asks still shows.
                 val dismissed = status != TriageStatus.NeedsYou && decision && todo.decisionDismissed()
-                if (deliveryApproval || !dismissed) deciding += NeedsYouEntry.Task(todo, status, asks) to todo.entryRank(status)
+                if (deliveryApproval || ownerWait || !dismissed) deciding += NeedsYouEntry.Task(todo, status, asks) to todo.entryRank(status)
             }
             todo.supervisorReviewing(now) -> {
                 val activity = todo.backgroundWork(lookup)
@@ -401,7 +407,7 @@ fun assistantEntries(
         finished = finished.sortedWith(compareByDescending<FinishedEntry> { it.at }.thenBy { it.todo.id }),
         parked = parked.sortedByDescending { time(it.todo.createdAt) },
         runningCount = runningCount,
-        parkedCount = groupParkedTasks(parked, todos, now).size,
+        parkedCount = parkedCount(parked, todos),
         runningRoots = trayTaskRoots(runningList + shelvedList, todos),
     )
 }

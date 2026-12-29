@@ -814,6 +814,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
             needsCount = needsCount,
             runningCount = runningProjection.count,
             parkedCount = entries.parkedCount,
+            parkedShown = entries.showsParkedEntry(state.expanded == AssistantTray.Parked),
             finishedCount = entries.finished.size,
             heldCount = heldGroups.total,
             leading = {
@@ -1063,6 +1064,7 @@ private fun AssistantTrayEntries(
     needsCount: Int,
     runningCount: Int,
     parkedCount: Int,
+    parkedShown: Boolean,
     finishedCount: Int,
     heldCount: Int,
     leading: (@Composable () -> Unit)?,
@@ -1070,10 +1072,11 @@ private fun AssistantTrayEntries(
     // Content-width entries at the leading edge; overflowing trays or large fonts scroll with soft edge fades.
     AssistantTrayBar(Modifier.testTag("assistant-tray-bar")) {
         leading?.invoke()
-        // Parked and Finished are there while they have rows or their tray is open (an emptied tray stays reachable till it closes)
+        // Parked and Finished are there while they have rows or their tray is open (an emptied tray stays reachable till it
+        // closes). Parked's rows, not its number: the assistant's own rechecks are listed and never counted.
         for (tray in AssistantTray.entries.filter {
             (it != AssistantTray.HeldPushes || showHeldEntry) &&
-                (it != AssistantTray.Parked || parkedCount > 0 || state.expanded == AssistantTray.Parked) &&
+                (it != AssistantTray.Parked || parkedShown) &&
                 (it != AssistantTray.Finished || finishedCount > 0 || state.expanded == AssistantTray.Finished)
         }) key(tray) {
             // the open entry shows whole, its count and caret included, however far the row scrolls for it (the web's
