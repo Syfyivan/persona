@@ -704,6 +704,31 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(row.querySelector(".status-mark")!.getAttribute("data-state")).not.toBe("working");
   });
 
+  it("still opens In progress onto the Not started fold when an untouched to-do is all it holds", async () => {
+    mainChat = conversation;
+    moreTodos = [{ id: "owner-todo", title: "Book the dentist", created_at: at, updated_at: at, agents: [] }];
+    await act(async () => {
+      await refresh();
+      await refreshTodos();
+    });
+    await act(async () => {
+      putTodo({ ...todo, done_at: at, supervision: { ...todo.supervision!, state: "accepted" } });
+      upsertSession({ machine_id: "demo", session_id: "worker", title: "Demo agent", cwd: "/demo", status: "idle", state: "idle", updated_at: at });
+    });
+    await hubRunning(0);
+    // nothing is counted, so the entry is quiet and has no number; it is still there and still opens
+    expect(entry("running").textContent).toBe(label.running);
+    expect(entry("running").disabled).toBe(false);
+    await act(async () => entry("running").click());
+    expect(host.textContent).toContain(t("assistant-tasks.tray_empty_progress"));
+    const disclosure = host.querySelector<HTMLButtonElement>("[data-running-not-started] button")!;
+    expect(disclosure.textContent).toBe(t("assistant-tasks.tray_not_started", { count: 1 }));
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(trayRow("Book the dentist")).toBeUndefined();
+    await act(async () => disclosure.click());
+    expect(trayRow("Book the dentist")!.querySelector("[data-task-status]")!.textContent).toBe(stateName("not_started"));
+  });
+
   it("keeps the two populated entries in order, collapses by default and replaces conversation cards with the dispatch's hand-off card", () => {
     expect(entries().map((button) => button.getAttribute("data-tray-entry"))).toEqual(["needs", "running"]);
     expect(entries().map((button) => button.textContent)).toEqual([label.needs, `${label.running}1`]);
