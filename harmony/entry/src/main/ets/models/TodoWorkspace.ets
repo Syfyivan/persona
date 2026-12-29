@@ -49,7 +49,7 @@ import type {
   PersonalTodoRequest,
   PersonalTodosSource
 } from '../core/PersonalTodos';
-import { type TodoWait, type TodoWaitContact, type TodoWaitPRBlocker, parseTodoWaitKind, parseTodoWaitPRBlocker } from './TodoWaitWire';
+import { type TodoWait, type TodoWaitContact, type TodoWaitPRBlocker, parseTodoWaitKind, parseTodoWaitPRBlocker, parseTodoWaitParty } from './TodoWaitWire';
 import type { TodoPhonePlacement } from './TodoPhoneSections';
 import { TODO_PHONE_SECTIONS, TodoPhoneRowContext, TodoPhoneSections, isTodoCancelled, phoneTodoSeenCanFile, phoneTodoTitle } from './TodoPhoneSections';
 import type {
@@ -401,6 +401,9 @@ function parseTodoWait(raw: Record<string, Object>): ParsedTodoWait | undefined 
   const parsedKind = parseTodoWaitKind(kindRaw);
   const knownKind = typeof parsedKind === 'string' ? parsedKind : 'parked';
   const unknownKind = typeof parsedKind === 'string' ? '' : kindRaw;
+  // Whose move ends the wait. One this app does not know is as if none was named: the wait reads by its kind.
+  const partyRaw = Wire.text(raw, 'party').trim();
+  const parsedParty = partyRaw ? parseTodoWaitParty(partyRaw) : undefined;
 
   const blockersRaw = raw['pr_blockers'];
   const blockers: TodoWaitPRBlocker[] = [];
@@ -437,7 +440,8 @@ function parseTodoWait(raw: Record<string, Object>): ParsedTodoWait | undefined 
     handoff_todo_id: Wire.text(raw, 'handoff_todo_id') || undefined,
     contact: contact,
     pr_blockers: blockers.length ? blockers : undefined,
-    step: Wire.text(raw, 'step') || undefined
+    step: Wire.text(raw, 'step') || undefined,
+    party: typeof parsedParty === 'string' ? parsedParty : undefined
   };
   return { wait: wait, unknownKind: unknownKind };
 }

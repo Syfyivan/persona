@@ -25,6 +25,8 @@ export interface TodoWaitInput {
   readonly pr_blockers?: readonly string[];
   readonly step?: string;
   readonly unknownKind?: string;
+  /** Whose move ends the wait (`party`); absent on a legacy or generic park and from older hubs. */
+  readonly party?: string;
 }
 
 export interface TodoWaitRowSummary {
@@ -73,6 +75,7 @@ export interface TodoWaitLabels {
   readonly kindScheduledReport?: string;
   readonly kindParked?: string;
   readonly kindUnknown?: string;
+  readonly ownerWait?: string;
   readonly blockerReviewRequired?: string;
   readonly blockerChangesRequested?: string;
   readonly blockerChecksPending?: string;
@@ -182,6 +185,15 @@ export function waitKindLabel(kind: string, labels?: TodoWaitLabels): string {
   }
 }
 
+/**
+ * The wait's title: its kind's, except for a wait the owner ends (`party` owner, kind `person_reply`), which reads as
+ * theirs instead of "Waiting for reply" (the web's `task-wait.summary_owner`).
+ */
+export function waitTitle(wait: TodoWaitInput, labels?: TodoWaitLabels): string {
+  if (wait.party === 'owner') return labels?.ownerWait || 'Needs you';
+  return waitKindLabel(effectiveKind(wait), labels);
+}
+
 export function waitBlockerLabel(blocker: string, labels?: TodoWaitLabels): string | undefined {
   switch (blocker) {
     case 'review_required': return labels?.blockerReviewRequired || 'Needs review';
@@ -251,7 +263,7 @@ export function rowSummary(wait: TodoWaitInput, nowMs: number, labels?: TodoWait
         ? formatTemplate(labels.waitingOnTarget, '{target}', target)
         : `Waiting on ${target}`;
     } else {
-      lead = waitKindLabel(kind, labels);
+      lead = waitTitle(wait, labels);
     }
   }
 
@@ -329,7 +341,7 @@ export function detailLines(wait: TodoWaitInput, nowMs: number, labels?: TodoWai
   const blockers = resolveBlockerLabels(wait.pr_blockers, labels);
 
   return {
-    kindTitle: waitKindLabel(kind, labels),
+    kindTitle: waitTitle(wait, labels),
     step: trimmed(wait.step),
     waitingOn: trimmed(wait.waiting_on),
     handoffTodoID: trimmed(wait.handoff_todo_id),

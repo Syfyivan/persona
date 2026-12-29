@@ -763,6 +763,7 @@ export struct TodoWorkspacePage {
   private todoWaitLabels(): TodoWaitLabels {
     return {
       kindPersonReply: tr('todo_wait_kind_person_reply'),
+      ownerWait: tr('todo_state_needs_you'),
       kindMergeReview: tr('todo_wait_kind_merge_review'),
       kindPrMerge: tr('todo_wait_kind_pr_merge'),
       kindExternalEvent: tr('todo_wait_kind_external_event'),
@@ -806,7 +807,8 @@ export struct TodoWorkspacePage {
       contact: w.contact,
       pr_blockers: w.pr_blockers,
       step: w.step,
-      unknownKind: todo.waitUnknownKind || undefined
+      unknownKind: todo.waitUnknownKind || undefined,
+      party: w.party
     };
   }
 

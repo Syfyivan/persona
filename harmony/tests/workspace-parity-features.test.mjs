@@ -259,6 +259,45 @@ test('TodoWaitText handles all wait kinds, PR blockers, overdue highlight, and s
   assert.equal(enSince.timing, 'Since Fri 16:00');
 });
 
+test('TodoWaitText titles a wait the owner ends as theirs and every other party by its kind', () => {
+  const nowMs = new Date(2026, 10, 27, 10, 0, 0).getTime();
+  const owner = { kind: 'person_reply', waiting_on: 'user', reason: 'Pick the venue', party: 'owner' };
+  const ownerDetail = detailLines(owner, nowMs);
+  assert.equal(ownerDetail.kindTitle, 'Needs you');
+  assert.equal(ownerDetail.reason, 'Pick the venue', 'the reason under the title is unchanged');
+  assert.equal(
+    detailLines(owner, nowMs, { ownerWait: '需要你处理', kindPersonReply: '等待回复' }).kindTitle,
+    '需要你处理'
+  );
+  for (const party of ['someone_else', 'assistant', 'event', 'committee', undefined]) {
+    const other = detailLines({ kind: 'person_reply', waiting_on: 'Alex', reason: 'Confirm booking', party }, nowMs);
+    assert.equal(other.kindTitle, 'Waiting for reply', `party ${party} keeps the kind's words`);
+  }
+
+  // The row: a reason still leads; with nothing else to say the owner's wait reads as theirs.
+  assert.match(rowSummary(owner, nowMs).lead, /Pick the venue/);
+  assert.equal(rowSummary({ kind: 'person_reply', party: 'owner' }, nowMs).lead, 'Needs you');
+  assert.equal(rowSummary({ kind: 'person_reply', party: 'someone_else' }, nowMs).lead, 'Waiting for reply');
+  assert.equal(rowSummary({ kind: 'person_reply' }, nowMs).lead, 'Waiting for reply');
+});
+
+test('TodoWorkspace keeps the wait party the hub names and drops one it does not know', () => {
+  const item = (party) => new TodoWorkspaceItem({
+    id: 't-party',
+    title: 'Pick the venue',
+    created_at: '2026-11-20T09:00:00Z',
+    updated_at: '2026-11-27T09:00:00Z',
+    wait: party === undefined
+      ? { kind: 'person_reply', reason: 'Pick the venue' }
+      : { kind: 'person_reply', reason: 'Pick the venue', party }
+  }, 'work');
+  assert.equal(item('owner').wait?.party, 'owner');
+  assert.equal(item('assistant').wait?.party, 'assistant');
+  assert.equal(item('committee').wait?.party, undefined);
+  assert.equal(item(undefined).wait?.party, undefined);
+  assert.equal(item('committee').wait?.kind, 'person_reply', 'an unknown party never drops the wait');
+});
+
 test('TodoWorkspace decodes wait payloads and surfaces matching Done to-dos under a distinct Done section during search', () => {
   const ws = createTodoWorkspace();
   const openItem = new TodoWorkspaceItem({
