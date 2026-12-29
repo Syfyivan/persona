@@ -117,6 +117,35 @@ import PersonaWire
         #expect(TodoWaitText.blockerLabel(.unknown("future"), words: words) == nil)
     }
 
+    @Test(arguments: ["en", "zh-Hans", "ja"]) func waitTheOwnerEndsReadsAsTheirsNotAsWaitingForReply(_ language: String) {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        let words = TodoWaitWords(locale: Locale(identifier: language))
+        let reply = TodoWaitText.kindLabel(.personReply, words: words)
+        let yours = words("Waiting for you [Tasks Kernel]")
+        #expect(!yours.isEmpty && !yours.contains("[") && yours != reply, "\(language): \(yours)")
+
+        // The detail's title: the owner's wait says so and keeps its reason; every other party keeps the kind's words.
+        let owner = TodoWait(kind: .personReply, waitingOn: "user", reason: "Pick the venue", party: .owner)
+        let ownerDetail = TodoWaitText.detail(owner, now: now, words: words, calendar: utc)
+        #expect(ownerDetail.kindTitle == yours)
+        #expect(ownerDetail.reason == "Pick the venue")
+        for party in [TodoWaitParty.someoneElse, .assistant, .event, .unknown("committee")] {
+            let other = TodoWait(kind: .personReply, waitingOn: "Alex", reason: "Confirm booking", party: party)
+            #expect(TodoWaitText.detail(other, now: now, words: words, calendar: utc).kindTitle == reply, "\(language) \(party)")
+        }
+        let legacy = TodoWait(kind: .personReply, waitingOn: "Alex", reason: "Confirm booking")
+        #expect(TodoWaitText.detail(legacy, now: now, words: words, calendar: utc).kindTitle == reply)
+
+        // The row: a reason still leads; with nothing else to say the owner's wait reads as theirs.
+        #expect(TodoWaitText.rowSummary(owner, now: now, words: words, calendar: utc).lead.contains("Pick the venue"))
+        let bareOwner = TodoWait(kind: .personReply, party: .owner)
+        #expect(TodoWaitText.rowSummary(bareOwner, now: now, words: words, calendar: utc).lead == yours)
+        let bareReply = TodoWait(kind: .personReply, party: .someoneElse)
+        #expect(TodoWaitText.rowSummary(bareReply, now: now, words: words, calendar: utc).lead == reply)
+        #expect(TodoWaitText.rowSummary(TodoWait(kind: .personReply), now: now, words: words, calendar: utc).lead == reply)
+    }
+
     @Test func detailDeduplicatesEqualWakeAtAndUntilAndSourceContactURL() {
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(identifier: "UTC")!

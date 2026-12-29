@@ -76,6 +76,12 @@ nonisolated enum TodoWaitText {
         }
     }
 
+    /// The wait's title: its kind's, except for a wait the owner ends (`party` owner, kind `person_reply`), which reads
+    /// as theirs instead of "Waiting for reply" (the web's `task-wait.summary_owner`). The words are the Tasks page's.
+    static func title(_ wait: TodoWait, words: TodoWaitWords = TodoWaitWords()) -> String {
+        wait.party == .owner ? words("Waiting for you [Tasks Kernel]") : kindLabel(wait.kind, words: words)
+    }
+
     static func blockerLabel(_ blocker: TodoWaitPRBlocker, words: TodoWaitWords = TodoWaitWords()) -> String? {
         switch blocker {
         case .reviewRequired: words("Needs review [Todo Wait]")
@@ -124,7 +130,7 @@ nonisolated enum TodoWaitText {
             } else if let target {
                 lead = words("Waiting on \(target) [Todo Wait]")
             } else {
-                lead = kindLabel(wait.kind, words: words)
+                lead = title(wait, words: words)
             }
         }
 
@@ -201,7 +207,7 @@ nonisolated enum TodoWaitText {
         let dedupedSourceURL: URL? = (sourceURL != nil && sourceURL == contact?.url) ? nil : sourceURL
 
         return DetailModel(
-            kindTitle: kindLabel(wait.kind, words: words),
+            kindTitle: title(wait, words: words),
             step: trimmed(wait.step),
             waitingOn: trimmed(wait.waitingOn),
             handoffTodoID: trimmed(wait.handoffTodoId?.rawValue),
