@@ -1292,6 +1292,9 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
     /// Strongly-typed waiting reason computed by the server (`wait`, #16168): non-nil while the task is projected into
     /// Waiting, nil otherwise and on older hubs. Clients render it directly without deriving waiting state themselves.
     var wait: TodoWait?
+    /// The run somewhere else bound to this to-do (`external_run`): nil without one and on older hubs. Its state is
+    /// read only where nothing of the to-do's own says more (`worksOnExternalRun`).
+    var externalRun: TodoExternalRun?
     /// Read-only goal review for tasks without formal `done_when` criteria (`goal_review`); nil on older hubs.
     var goalReview: TodoGoalReview?
     /// Compact summary of the task's role-orchestration pipeline (`role_pipeline`); nil when absent or on older hubs.
@@ -1306,6 +1309,7 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         case audience, brief
         case decisionReview = "decision_review", itemType = "item_type", goalReview = "goal_review"
         case rolePipeline = "role_pipeline", directionID = "direction_id", effectiveDirectionID = "effective_direction_id"
+        case externalRun = "external_run"
         case doneAt = "done_at", createdAt = "created_at", updatedAt = "updated_at", reopenedAt = "reopened_at", seenAt = "seen_at", planID = "plan_id", startError = "start_error",
              doneBy = "done_by", doneReason = "done_reason", cancelledAt = "cancelled_at", cancelledReason = "cancelled_reason", prURL = "pr_url", dueAt = "due_at", dueDate = "due_date",
              prStatus = "pr_status", otherPRs = "other_prs", remindAt = "remind_at", remindedAt = "reminded_at", partOf = "part_of", restoredAt = "restored_at",
@@ -1323,7 +1327,8 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
          decisionReview: DecisionReview? = nil, orphaned: TodoOrphaned? = nil, project: String? = nil, kind: String? = nil, check: TodoCheck? = nil,
          partOf: String? = nil, after: [String]? = nil, restoredAt: Date? = nil, somedayUntil: Date? = nil, scheduleOnly: Bool? = nil,
          stageKind: String? = nil, stageDone: Bool = false, wait: TodoWait? = nil, goalReview: TodoGoalReview? = nil,
-         rolePipeline: RolePipelineSummary? = nil, directionID: String? = nil, effectiveDirectionID: String? = nil) {
+         rolePipeline: RolePipelineSummary? = nil, directionID: String? = nil, effectiveDirectionID: String? = nil,
+         externalRun: TodoExternalRun? = nil) {
         self.id = id
         self.title = title
         self.notes = notes
@@ -1373,6 +1378,7 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         self.rolePipeline = rolePipeline
         self.directionID = directionID
         self.effectiveDirectionID = effectiveDirectionID
+        self.externalRun = externalRun
     }
 
     init(from decoder: Decoder) throws {
@@ -1445,6 +1451,8 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         rolePipeline = (try? c.decodeIfPresent(RolePipelineSummary.self, forKey: .rolePipeline)) ?? nil
         directionID = ((try? c.decodeIfPresent(String.self, forKey: .directionID)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
         effectiveDirectionID = ((try? c.decodeIfPresent(String.self, forKey: .effectiveDirectionID)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
+        // Absent without a bound run and from older hubs; one that does not decode is as if there were none.
+        externalRun = (try? c.decodeIfPresent(TodoExternalRun.self, forKey: .externalRun)) ?? nil
     }
 
     /// An ended task cannot keep an old decision card alive.

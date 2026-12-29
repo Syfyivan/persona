@@ -115,6 +115,9 @@ nonisolated enum AssistantEntries {
         var finished: [Finished] = []
         /// To-do IDs with no Agent up whose dispatch is still in flight (#7552). Their status and open rank stay notStarted.
         var starting: Set<String> = []
+        /// To-do IDs with no Agent up that a run somewhere else is working on (`TodoItem.worksOnExternalRun`): their
+        /// rows read Working. Their status, rank, entry and count stay notStarted's.
+        var externalRuns: Set<String> = []
         var placementWaits: [String: String] = [:]
     }
 
@@ -282,6 +285,20 @@ nonisolated enum AssistantEntries {
         return resting && !awaitsDecision(todo, now: now) && supervisorReviewing(todo, now: now)
     }
 
+    /// A row left at Not Started after every other rule (a failed start, a placement wait, open steps, a start under
+    /// way, its supervisor's review), whose to-do a run somewhere else is working on: its words read Working.
+    static func readsExternalRun(_ todo: TodoItem, status: Status, superseded: Bool, starting: Bool, view: TodoSummary?, now: Date) -> Bool {
+        status == .notStarted && !superseded && !starting && !saysSupervisorReview(todo, status: status, now: now)
+            && todo.worksOnExternalRun(view: view)
+    }
+
+    /// A row's status word: Not Started until its Agent is being started, and Working for a to-do still at Not Started
+    /// that a run somewhere else is working on (`Result.externalRuns`).
+    static func statusWord(_ status: Status, starting: Bool, externalRun: Bool) -> String {
+        if status == .notStarted, externalRun { return Status.working.taskState.label }
+        return status == .notStarted && !starting ? status.taskState.todoLabel : status.taskState.label
+    }
+
     /// The message card still waits for Send by the hub's fields alone: not sent, not filed (the web's `messageWaits`).
     static func messageWaits(_ item: FeedItem) -> Bool {
         item.kind == .message && item.ref != nil && item.sentAt == nil && item.filedAt == nil
@@ -356,7 +373,7 @@ nonisolated enum AssistantEntries {
         var folded = Set<String>()
         var asking: [(row: Row, first: Date?)] = []
         var deciding: [Ranked] = [], verifying: [Ranked] = [], open: [Ranked] = [], shelved: [Ranked] = [], finished: [Finished] = []
-        var starting: Set<String> = []
+        var starting: Set<String> = [], externalRuns: Set<String> = []
         // failed starts whose work is covered by a related active or finished to-do: closed, as the To-dos page has them (#3713, #21809)
         let superseded = TodoTriageLogic.supersededFailedStarts(todos, now: now, views: views)
         let activeSubtasks = TodosLogic.activeSubtaskStatuses(in: todos, lookup: lookup, views: views)
@@ -375,6 +392,9 @@ nonisolated enum AssistantEntries {
                 status = rolled == .working ? .working : .waiting
             }
             if !isSuperseded, status == .notStarted && Self.startInFlight(todo, plans: plans) { starting.insert(todo.id) }
+            // Read last, and only for the words of a row among the tasks in progress: `status` stays as it is.
+            let external = Self.readsExternalRun(todo, status: status, superseded: isSuperseded, starting: starting.contains(todo.id),
+                                                 view: views[todo.id], now: now)
             // a card the task's supervising conversation holds (delegating) is that conversation's until it passes it up
             let routed = own.flatMap { asksOf[pair($0.machineID, $0.sessionID)] ?? [] }
             let asks = routed.filter { $0.delegating != true }
@@ -417,8 +437,14 @@ nonisolated enum AssistantEntries {
                 listed()
             }
             // its supervisor's review is under way (not the owner's yet): in progress, whatever the To-dos page files it under
-            else if !isSuperseded, bucket == .open || supervisorReviewing(todo, now: now) || (!todo.isDone && !todo.isCancelled && activeSubtasks[todo.id] != nil) { open.append((row, rank(todo, status), when)); listed() }
-            else if !isSuperseded, bucket == .shelved { shelved.append((row, rank(todo, status), when)); listed() }
+            else if !isSuperseded, bucket == .open || supervisorReviewing(todo, now: now) || (!todo.isDone && !todo.isCancelled && activeSubtasks[todo.id] != nil) {
+                open.append((row, rank(todo, status), when)); listed()
+                if external { externalRuns.insert(todo.id) }
+            }
+            else if !isSuperseded, bucket == .shelved {
+                shelved.append((row, rank(todo, status), when)); listed()
+                if external { externalRuns.insert(todo.id) }
+            }
             // finished work handed out by a conversation, for a day after it finished, seen or not (#10922); a failed start
             // that a related to-do covered is history, not news
             else if !isSuperseded, triage.section == .justDone || triage.section == .done, triage.rule != .superseded, status != .failed, !(todo.origin ?? "").isEmpty {
@@ -470,7 +496,7 @@ nonisolated enum AssistantEntries {
                       shelved: stable(shelved, newest).map(\.row),
                       // newest finished first; the same moment by id, so every client lists them in one order (the web's)
                       finished: finished.sorted { a, b in a.at != b.at ? a.at > b.at : a.row.id < b.row.id },
-                      starting: starting, placementWaits: placementWaits)
+                      starting: starting, externalRuns: externalRuns, placementWaits: placementWaits)
     }
 }
 
@@ -511,6 +537,8 @@ nonisolated struct ActionTrayContent: Equatable, Sendable {
     var running: [Row] = []
     /// The not-started to-dos whose dispatch is still in flight; computed with the split, not again in each row's body.
     var starting: Set<String> = []
+    /// The not-started to-dos a run somewhere else is working on (`AssistantEntries.Result.externalRuns`).
+    var externalRuns: Set<String> = []
     var placementWaits: [String: String] = [:]
     /// Folded under In Progress, not counted.
     var shelved: [AssistantEntries.Row] = []
@@ -531,6 +559,7 @@ nonisolated struct ActionTrayContent: Equatable, Sendable {
         verify = entries.verify.map(Row.entry)
         running = entries.running.map(Row.entry)
         starting = entries.starting
+        externalRuns = entries.externalRuns
         placementWaits = entries.placementWaits
         shelved = entries.shelved
         finished = entries.finished
@@ -1261,7 +1290,7 @@ struct AssistantActionBar: View {
                         } else if tray == .summary, let card = content.summary {
                             summaryBody(card)
                         } else {
-                            ForEach(rows) { row($0, starting: content.starting, placementWaits: content.placementWaits) }
+                            ForEach(rows) { row($0, starting: content.starting, placementWaits: content.placementWaits, externalRuns: content.externalRuns) }
                         }
                         if tray == .running, !content.shelved.isEmpty { shelvedLine(content.shelved.count) }
                     }
@@ -1296,7 +1325,8 @@ struct AssistantActionBar: View {
         .accessibilityIdentifier("action-tray.\(tray.rawValue)")
     }
 
-    @ViewBuilder private func row(_ row: ActionTrayContent.Row, starting: Set<String>, placementWaits: [String: String]) -> some View {
+    @ViewBuilder private func row(_ row: ActionTrayContent.Row, starting: Set<String>, placementWaits: [String: String],
+                                  externalRuns: Set<String> = []) -> some View {
         switch row {
         case .ask(let ask):
             // The card itself is right below the bar: the row closes the tray to show it.
@@ -1313,7 +1343,7 @@ struct AssistantActionBar: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("action-tray.ask")
         case .entry(let entry):
-            self.entry(entry, starting: starting, placementWaits: placementWaits)
+            self.entry(entry, starting: starting, placementWaits: placementWaits, externalRuns: externalRuns)
         }
     }
 
@@ -1403,12 +1433,14 @@ struct AssistantActionBar: View {
         .id(id)
     }
 
-    @ViewBuilder private func entry(_ row: AssistantEntries.Row, starting: Set<String>, placementWaits: [String: String]) -> some View {
+    @ViewBuilder private func entry(_ row: AssistantEntries.Row, starting: Set<String>, placementWaits: [String: String],
+                                    externalRuns: Set<String> = []) -> some View {
         switch row {
         case .task(let id, let status, let agents):
             if let todo = store.todos[id] {
                 let state = status.taskState
                 let isStarting = starting.contains(id)
+                let isExternal = externalRuns.contains(id)
                 let activity = AssistantTrayActivity(sessions: store.sessions(todo))
                 if AssistantEntries.isCalmUserCheck(todo) {
                     // Calm To Verify row (#23511): warm indicator dot, real conclusion subtitle, shared DisclosureChevron,
@@ -1495,7 +1527,8 @@ struct AssistantActionBar: View {
                     // does not open (where they would have nowhere else to show)
                     let doing = (status == .working || status == .waiting) && placementWaits[id] == nil
                         ? steps.summary ?? (steps.opens ? nil : said) : said
-                    let detailWord = activity.isActive && status == .waiting ? StateName.working.text : detail(todo, status: status, agents: agents, starting: isStarting)
+                    let detailWord = activity.isActive && status == .waiting ? StateName.working.text
+                        : detail(todo, status: status, agents: agents, starting: isStarting, externalRun: isExternal)
                     if steps.opens {
                         opening(row.id, title: todo.title, detail: detailWord, tint: tint(status),
                                 subtitle: steps.line(doing),
@@ -1600,10 +1633,10 @@ struct AssistantActionBar: View {
 
     /// A task row's words: its status, what a waiting task waits for (#3274), the review it waits for when its status
     /// does not say, and how many agents it has when more than one (they are listed in its details, never as rows).
-    private func detail(_ todo: TodoItem, status: AssistantEntries.Status, agents: Int, starting: Bool) -> String {
+    private func detail(_ todo: TodoItem, status: AssistantEntries.Status, agents: Int, starting: Bool, externalRun: Bool = false) -> String {
         let review = todo.reviewState
         let resting = status == .followUp || status == .unread || status == .notStarted
-        let label = status == .notStarted && !starting ? status.taskState.todoLabel : status.taskState.label
+        let label = AssistantEntries.statusWord(status, starting: starting, externalRun: externalRun)
         var parts: [String]
         if status == .interrupted, TurnErrorReason.invalid(store.leadSession(todo)) {
             parts = [String(localized: "Invalid conversation")]

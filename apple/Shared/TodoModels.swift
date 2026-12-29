@@ -115,6 +115,15 @@ nonisolated extension TodoItem {
         return state
     }
 
+    /// An open to-do with nobody of its own up, no steps and nothing else to say, that a run somewhere else is working
+    /// on: the hub files it under Working, and it reads Working where it would read Not Started. A run that waits or
+    /// ended, a start that failed or is under way, an owner's turn, a review and a wait keep their own words.
+    func worksOnExternalRun(view: TodoSummary?) -> Bool {
+        guard doneAt == nil, !isCancelled, !failedToStart, activeAgents.isEmpty, externalRun?.status == .running,
+              let view, view.section == .working, view.reason != .starting, (view.steps?.total ?? 0) == 0 else { return false }
+        return shownState(.notStarted) == .notStarted
+    }
+
     /// Why the hub closed it, when it did.
     var autoDoneReason: String? {
         guard autoDone, let r = doneReason?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty else { return nil }

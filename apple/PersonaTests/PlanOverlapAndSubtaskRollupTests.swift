@@ -407,6 +407,158 @@ struct PlanOverlapAndSubtaskRollupTests {
         #expect(!TodoDetailView.completionProminent(open: true, state: .followup, canRetry: false, hasActiveSubtasks: true))
     }
 
+    // MARK: - A to-do a run somewhere else is working on
+
+    private func externalRun(_ status: TodoExternalRunStatus) -> TodoExternalRun {
+        TodoExternalRun(source: "workflow", runId: TodoExternalRunID("run_1"), status: status, updatedAt: "2027-01-15T08:00:00Z")
+    }
+
+    @Test func todoItemDecodesExternalRunAndDropsMalformedOneWithoutLosingRow() throws {
+        let running = try decode(#"{"id":"t_run","title":"Nightly import","external_run":{"source":"workflow","run_id":"run_1","status":"running","updated_at":"2027-01-15T08:00:00Z"}}"#, as: TodoItem.self)
+        #expect(running.externalRun?.status == .running)
+        #expect(running.externalRun?.runId == TodoExternalRunID("run_1"))
+
+        let absent = try decode(#"{"id":"t_plain","title":"Buy stamps"}"#, as: TodoItem.self)
+        #expect(absent.externalRun == nil)
+        #expect(absent.title == "Buy stamps")
+
+        // Not an object, and an object without its required fields: as if there were none, the to-do itself intact.
+        for broken in [#""running""#, #"{"source":"workflow","status":"running"}"#, "7"] {
+            let todo = try decode(#"{"id":"t_bad","title":"Send invoice","external_run":\#(broken)}"#, as: TodoItem.self)
+            #expect(todo.externalRun == nil)
+            #expect(todo.id == "t_bad")
+            #expect(todo.title == "Send invoice")
+        }
+
+        // A state this app does not know is kept as it came, and is not a running one.
+        let newer = try decode(#"{"id":"t_new","title":"Nightly import","external_run":{"source":"workflow","run_id":"run_1","status":"paused","updated_at":"2027-01-15T08:00:00Z"}}"#, as: TodoItem.self)
+        #expect(newer.externalRun?.status == .unknown("paused"))
+        #expect(!newer.worksOnExternalRun(view: TodoSummary(phase: .working, section: .working, reason: .agentRunning)))
+    }
+
+    @Test func externalRunReadsWorkingOnlyWhereNotStartedWouldShow() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let working = TodoSummary(phase: .working, section: .working, reason: .agentRunning)
+        func todo(_ id: String, run: TodoExternalRunStatus? = .running, doneAt: Date? = nil, cancelledAt: Date? = nil,
+                  startError: String? = nil, planID: String? = nil, agents: [TodoItem.Agent] = []) -> TodoItem {
+            TodoItem(id: id, title: id, doneAt: doneAt, createdAt: now, updatedAt: now, origin: "c1", planID: planID,
+                     startError: startError, cancelledAt: cancelledAt, agents: agents, externalRun: run.map { externalRun($0) })
+        }
+        let session = try makeSession(id: "s_work", state: .working)
+        let lookup = TodosLogic.makeSessionLookup([session])
+
+        let borrowed = todo("t_borrowed")
+        let plain = todo("t_plain", run: nil)
+        let ended = todo("t_ended", run: .done)
+        let failedRun = todo("t_failed_run", run: .failed)
+        let cancelledRun = todo("t_cancelled_run", run: .cancelled)
+        let waitingRun = todo("t_waiting_run", run: .waiting)
+        let stepped = todo("t_stepped")
+        let noView = todo("t_no_view")
+        let resting = todo("t_resting")
+        let beingStarted = todo("t_being_started")
+        let closed = todo("t_closed", doneAt: now)
+        let cancelled = todo("t_cancelled", cancelledAt: now)
+        let failedStart = todo("t_failed_start", startError: "computer offline")
+        let planFailed = todo("t_plan_failed", planID: "plan_failed")
+        let dispatching = todo("t_dispatching", planID: "plan_going")
+        let staffed = todo("t_staffed", agents: [TodoItem.Agent(machineID: "m1", sessionID: "s_work")])
+        let waits = try decode(#"{"id":"t_waits","title":"t_waits","origin":"c1","wait":{"kind":"person_reply","waiting_on":"Alex","reason":"Waiting for room quote","until":"2027-02-20T18:00:00Z"},"external_run":{"source":"workflow","run_id":"run_1","status":"running","updated_at":"2027-01-15T08:00:00Z"}}"#, as: TodoItem.self)
+        #expect(waits.wait != nil)
+        #expect(waits.externalRun?.status == .running)
+
+        var views: [String: TodoSummary] = [:]
+        for id in ["t_borrowed", "t_plain", "t_ended", "t_failed_run", "t_cancelled_run", "t_closed", "t_cancelled",
+                   "t_failed_start", "t_plan_failed", "t_dispatching", "t_staffed", "t_waits"] { views[id] = working }
+        views["t_waiting_run"] = TodoSummary(phase: .needsYou, section: .needsYou, reason: .ownerDecides)
+        views["t_stepped"] = TodoSummary(phase: .working, section: .working, reason: .agentRunning, steps: TodoStepCount(done: 0, total: 2))
+        views["t_resting"] = TodoSummary(phase: .todo, section: .todo, reason: .rest)
+        views["t_being_started"] = TodoSummary(phase: .working, section: .working, reason: .starting)
+
+        // The one judgment: only the open, unstaffed, stepless to-do whose run is running and that the hub files under
+        // Working. Every other case keeps what it read before.
+        #expect(borrowed.worksOnExternalRun(view: views[borrowed.id]))
+        for other in [plain, ended, failedRun, cancelledRun, waitingRun, stepped, noView, resting, beingStarted, closed,
+                      cancelled, failedStart, staffed, waits] {
+            #expect(!other.worksOnExternalRun(view: views[other.id]), "\(other.id)")
+        }
+
+        // The tray: the row's words only. A plan whose start failed and one still being dispatched keep theirs.
+        let plans = [
+            "plan_failed": TaskPlan(id: "plan_failed", conversation: "c1", tasks: [
+                PlanTask(title: "t_plan_failed", prompt: "Run", machine: "box", cwd: "/code", todoID: "t_plan_failed", error: "launcher missing"),
+            ], state: .started),
+            "plan_going": TaskPlan(id: "plan_going", conversation: "c1", tasks: [
+                PlanTask(title: "t_dispatching", prompt: "Run", machine: "box", cwd: "/code", todoID: "t_dispatching"),
+            ], state: .started),
+        ]
+        let all = [borrowed, plain, ended, failedRun, cancelledRun, waitingRun, stepped, noView, resting, beingStarted, closed,
+                   cancelled, failedStart, planFailed, dispatching, staffed, waits]
+        func split(_ todos: [TodoItem]) -> AssistantEntries.Result {
+            AssistantEntries.split(conversation: "c1", main: "c1", todos: todos, sessions: [session], interactions: [],
+                                   plans: plans, feed: [], now: now, views: views)
+        }
+        func status(_ id: String, in entries: AssistantEntries.Result) -> AssistantEntries.Status? {
+            for row in entries.needsYou + entries.verify + entries.running + entries.shelved {
+                if case .task(id, let status, _) = row { return status }
+            }
+            return nil
+        }
+        let entries = split(all)
+        #expect(entries.externalRuns == [borrowed.id])
+        #expect(status(borrowed.id, in: entries) == .notStarted)
+        #expect(status(plain.id, in: entries) == .notStarted)
+        #expect(status(ended.id, in: entries) == .notStarted)
+        #expect(status(stepped.id, in: entries) == .working)
+        #expect(AssistantEntries.status(planFailed, lookup: lookup, plans: plans, view: views[planFailed.id]) == .failed)
+        #expect(AssistantEntries.status(failedStart, lookup: lookup, plans: plans, view: views[failedStart.id]) == .failed)
+        #expect(!AssistantEntries.readsExternalRun(planFailed, status: .failed, superseded: false, starting: false, view: views[planFailed.id], now: now))
+        #expect(!AssistantEntries.readsExternalRun(borrowed, status: .waiting, superseded: false, starting: false, view: views[borrowed.id], now: now))
+        #expect(!AssistantEntries.readsExternalRun(borrowed, status: .notStarted, superseded: true, starting: false, view: views[borrowed.id], now: now))
+        #expect(!AssistantEntries.readsExternalRun(borrowed, status: .notStarted, superseded: false, starting: true, view: views[borrowed.id], now: now))
+        #expect(AssistantEntries.readsExternalRun(borrowed, status: .notStarted, superseded: false, starting: false, view: views[borrowed.id], now: now))
+        #expect(status(dispatching.id, in: entries) == .notStarted)
+        #expect(entries.starting.contains(dispatching.id))
+        #expect(status(staffed.id, in: entries) == .working)
+
+        // Its entry, its place and the count are those of the same to-do with no run bound.
+        var unbound = borrowed
+        unbound.externalRun = nil
+        let before = split(all.map { $0.id == borrowed.id ? unbound : $0 })
+        #expect(before.externalRuns.isEmpty)
+        #expect(entries.running == before.running)
+        #expect(entries.needsYou == before.needsYou)
+        #expect(entries.shelved == before.shelved)
+        #expect(ActionTrayContent(entries).count(.running) == ActionTrayContent(before).count(.running))
+        #expect(ActionTrayContent(entries).externalRuns == [borrowed.id])
+
+        #expect(AssistantEntries.statusWord(.notStarted, starting: false, externalRun: true) == TaskState.working.label)
+        #expect(AssistantEntries.statusWord(.notStarted, starting: false, externalRun: false) == TaskState.notStarted.todoLabel)
+        #expect(AssistantEntries.statusWord(.notStarted, starting: true, externalRun: false) == TaskState.notStarted.label)
+        #expect(AssistantEntries.statusWord(.failed, starting: false, externalRun: true) == TaskState.failed.label)
+        #expect(AssistantEntries.statusWord(.waiting, starting: false, externalRun: true) == TaskState.waiting.label)
+
+        // The legacy detail's header: Working for the borrowed one only; steps, a covered failed start, a failed start
+        // and a staffed to-do keep their order.
+        func header(_ todo: TodoItem, rolled: TaskState? = nil, superseded: Bool = false) -> TaskState {
+            TodoDetailView.headerStatus(todo, raw: TodosLogic.todoStatus(todo, lookup: lookup), rolled: rolled,
+                                        superseded: superseded, view: views[todo.id])
+        }
+        #expect(header(borrowed) == .working)
+        #expect(borrowed.statusLabel(header(borrowed)) == TaskState.working.todoLabel)
+        for other in [plain, ended, failedRun, cancelledRun, waitingRun, noView, resting, beingStarted] {
+            #expect(header(other) == .notStarted, "\(other.id)")
+        }
+        #expect(header(borrowed, rolled: .waiting) == .waiting)
+        #expect(header(borrowed, superseded: true) == .done)
+        #expect(header(failedStart) == .failed)
+        #expect(header(staffed) == .working)
+        #expect(header(closed) == .done)
+        #expect(waits.statusLabel(header(waits)) == StateName.taskWaiting.text)
+        // What the page offers reads the open steps, never this state.
+        #expect(TodoDetailView.handToAgentProminent(canRetry: false, hasActiveSubtasks: false))
+    }
+
     // MARK: - Settled plan coverage & superseded failed starts (#21809)
 
     @Test func settledPlanCardExcludesSkippedCoveredAndSupersededFromFailuresAndCounts() {

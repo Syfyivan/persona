@@ -213,8 +213,7 @@ struct TodoDetailView: View {
             titleOf: { store.byID[$0]?.title }
         )
         let rawStatus = TodosLogic.todoStatus(todo, lookup: lookup)
-        let computedStatus: TaskState = (rawStatus == .notStarted && hasActiveSubtasks) ? (rolledSubtaskState ?? .working) : rawStatus
-        let status: TaskState = supersededInfo != nil ? .done : computedStatus
+        let status = Self.headerStatus(todo, raw: rawStatus, rolled: rolledSubtaskState, superseded: supersededInfo != nil, view: view)
         let activeAgents = todo.agents.filter { $0.releasedAt == nil }
         let releasedAgents = todo.agents.filter { $0.releasedAt != nil }
 
@@ -674,6 +673,16 @@ struct TodoDetailView: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, Theme.Space.page)
         .padding(.vertical, Theme.Space.s)
+    }
+
+    /// The state the header reads: closed for a failed start another to-do covers, its open steps' state over Not
+    /// Started, and Working for a to-do still at Not Started that a run somewhere else is working on
+    /// (`TodoItem.worksOnExternalRun`). Only the words change: what the page offers does not read it.
+    nonisolated static func headerStatus(_ todo: TodoItem, raw: TaskState, rolled: TaskState?, superseded: Bool, view: TodoSummary?) -> TaskState {
+        if superseded { return .done }
+        guard raw == .notStarted else { return raw }
+        if let rolled { return rolled }
+        return todo.worksOnExternalRun(view: view) ? .working : raw
     }
 
     /// Whether "Hand to Agent" takes primary accent styling: demoted to secondary when a retry, active subtasks, or a
