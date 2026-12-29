@@ -1865,6 +1865,9 @@ func (s *Service) todoRoutes() {
 			}
 			return
 		}
+		if e.WaitingKind != nil || e.WaitingOn != nil { // saved on purpose, as todo_update: not the wait a review replaced
+			resTodo = s.keepSavedWait(ctx, resTodo, time.Now())
+		}
 		if ext {
 			if taskItemRequest(r) {
 				if !s.extensionTaskAllowed(w, r, resTodo, nil) {

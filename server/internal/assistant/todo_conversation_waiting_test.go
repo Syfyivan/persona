@@ -3,10 +3,13 @@
 package assistant
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -172,5 +175,86 @@ func TestTodoConversationIDAndWaitingTools(t *testing.T) {
 		if got, _ := e.todo(id3); got.ConversationID != "" {
 			t.Fatalf("after todo_update clear conversation_id: %+v", got)
 		}
+	})
+}
+
+// A wait saved through the HTTP edit is one saved on purpose, as todo_update's is: the same words as a wait a later
+// review replaced are a new wait, so the next reconcile keeps them.
+func TestTodoPatchSavedWaitIsNotTheReplacedOne(t *testing.T) {
+	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		ctx := context.Background()
+		const sameWords = `{"waiting_kind":"external","waiting_on":"A delivery"}`
+		// replacedWait makes a to-do whose outside wait the manager parked on and a later review replaced; that
+		// review's own wait has ended (state empty), as after the owner's answer and before the next sweep.
+		replacedWait := func(title string) string {
+			t.Helper()
+			var made struct {
+				Todo Todo `json:"todo"`
+			}
+			rec := e.must("POST", "/api/v1/todos", `{"title":"`+title+`","waiting_kind":"external","waiting_on":"A delivery"}`)
+			if err := json.Unmarshal(rec.Body.Bytes(), &made); err != nil || made.Todo.ID == "" {
+				t.Fatalf("create %s: %v %s", title, err, rec.Body.String())
+			}
+			at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+			if _, _, err := e.s.updateSupervision(ctx, made.Todo.ID, func(v *Supervision) bool {
+				v.State = ""
+				v.Reviews = []TaskReview{
+					{At: at, Verdict: reviewParked, By: todoWaitReviewBy, Reason: "A delivery", WaitingOn: parkExternalEvent},
+					{At: at.Add(time.Minute), Verdict: reviewParked, Reason: "waiting on receiver", WaitingOn: parkSomeoneElse},
+				}
+				return true
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return made.Todo.ID
+		}
+		replaced := func(id string) bool {
+			cur, _ := e.todo(id)
+			_, is := replacedWaitPark(cur)
+			return is
+		}
+		dealt := func(id string) bool { // whether the automatic park was marked as dealt with
+			cur, _ := e.todo(id)
+			return cur.Supervision != nil && slices.ContainsFunc(cur.Supervision.Reviews, func(r TaskReview) bool {
+				return r.By == todoWaitReviewBy && !r.WaitReplacedAt.IsZero()
+			})
+		}
+		kept := func(id string) {
+			t.Helper()
+			cur, _ := e.todo(id)
+			if got := e.s.reconcileUndispatchedWait(ctx, cur, time.Now()); got.WaitingKind != db.WaitingKindExternal || got.WaitingOn != "A delivery" {
+				t.Fatalf("the saved wait was cleared: kind=%q on=%q", got.WaitingKind, got.WaitingOn)
+			}
+		}
+
+		// The same words saved again while the replaced wait is still on the to-do.
+		id := replacedWait("Parcel")
+		if !replaced(id) {
+			t.Fatal("setup: the wait should read as the one the later review replaced")
+		}
+		e.must("PATCH", "/api/v1/todos/"+id, `{"title":"Parcel from the depot"}`)
+		if !replaced(id) || dealt(id) {
+			t.Fatal("an edit that did not save the wait must leave the replaced park alone")
+		}
+		e.must("PATCH", "/api/v1/todos/"+id, sameWords)
+		if replaced(id) || !dealt(id) {
+			t.Fatal("the wait saved through PATCH still reads as the replaced one")
+		}
+		kept(id)
+
+		// The wait taken off first, on a to-do of its own: nothing is marked until the same words are saved again.
+		id = replacedWait("Letter")
+		if !replaced(id) {
+			t.Fatal("setup: the second wait should read as the one the later review replaced")
+		}
+		e.must("PATCH", "/api/v1/todos/"+id, `{"waiting_kind":""}`)
+		if cur, _ := e.todo(id); cur.WaitingKind != "" || cur.WaitingOn != "" || dealt(id) {
+			t.Fatalf("taking the wait off must clear it and leave the park unmarked: kind=%q on=%q dealt=%v", cur.WaitingKind, cur.WaitingOn, dealt(id))
+		}
+		e.must("PATCH", "/api/v1/todos/"+id, sameWords)
+		if replaced(id) || !dealt(id) {
+			t.Fatal("the wait saved again after it was taken off still reads as the replaced one")
+		}
+		kept(id)
 	})
 }

@@ -533,13 +533,21 @@ func (s *Service) clearExternalWait(ctx context.Context, id string) error {
 	return err
 }
 
-// registerUndispatchedWait is reconcileUndispatchedWait for todo_update and task_update. saved: the caller just saved
-// t's outside wait on purpose, so it is the one meant now, the same words as a replaced one included.
-func (s *Service) registerUndispatchedWait(ctx context.Context, t Todo, now time.Time, saved bool) Todo {
-	if at, replaced := replacedWaitPark(t); saved && replaced && parkwatch.KeepReplacedWait(ctx, s.markWaitReplaced, s.logf, t.ID, at, now) {
+// keepSavedWait is for a caller that just saved t's outside wait on purpose (todo_update, task_update, the to-do
+// PATCH): it is the one meant now, the same words as a replaced one included. It returns t as the ledger has it.
+func (s *Service) keepSavedWait(ctx context.Context, t Todo, now time.Time) Todo {
+	if at, replaced := replacedWaitPark(t); replaced && parkwatch.KeepReplacedWait(ctx, s.markWaitReplaced, s.logf, t.ID, at, now) {
 		if cur, ok := s.todoNow(t.ID); ok {
 			t = cur
 		}
+	}
+	return t
+}
+
+// registerUndispatchedWait is reconcileUndispatchedWait for todo_update and task_update. saved: keepSavedWait first.
+func (s *Service) registerUndispatchedWait(ctx context.Context, t Todo, now time.Time, saved bool) Todo {
+	if saved {
+		t = s.keepSavedWait(ctx, t, now)
 	}
 	return s.reconcileUndispatchedWait(ctx, t, now)
 }
