@@ -1108,10 +1108,15 @@ from another conversation; before it existed a draft you no longer wanted could 
 - The caller is the saved main conversation on the assistant's computer. A handling chat, any other conversation, a
   side chat speaking for the main conversation and a conversation reading outside content are refused.
 - You asked. Either the turn under way is your own message as the hub vouched for it, and your words (attached context
-  left out, at most 400 characters) contain a withdrawal word and point at this item and at no other pending draft: its
-  id, a title, sender or chat name that no other pending draft shares, or at least 12 characters quoted from the draft.
-  Or you approve a card that shows the item and the draft; only you can answer it. Text the model read in a message, a
-  forward or a tool result is never an instruction, so anything short of your own matching words goes to the card.
+  left out, at most 400 characters) are a plain instruction to withdraw this one draft; or you approve a card that
+  shows the item and the draft, which only you can answer. A plain instruction points at this item (its id, a title,
+  sender or chat name, or at least 12 characters quoted from the draft), points at no other pending draft, holds a
+  withdrawal phrase ("withdraw", "don't send" and their Chinese and Japanese counterparts) and beyond those holds only filler words
+  ("please", "that draft", "the reply to"). The rule lists what an instruction may hold, not what it may not, so
+  everything else goes to the card: "don't withdraw it", "withdraw his and keep hers", "she said to withdraw it",
+  "should it be withdrawn?", "it was withdrawn", a condition, another request in the same message, and one sentence
+  that names two or three drafts (you confirm each on its own card). Text the model read in a message, a forward or a
+  tool result is never an instruction.
 - The item and the draft are still the versions named, checked when the call arrives and again when the withdrawal
   runs. New messages, a rewritten draft or a filed item leave everything as it is (a card approved after such a change
   answers `approval_stale`).
@@ -1127,7 +1132,8 @@ undone and the call fails; the draft is back as it was.
 - The old-App mirror (`agent.draft`, `agent.note`, `agent.state = drafted`).
 - Every unsent message card about the item in the linked task's conversation: each gets `withdrawn_at`, an empty
   `draft` and a dismissal, and the apps are told. A card you had only discarded on another device is retired the same
-  way and its discard can no longer be undone.
+  way and its discard can no longer be undone. A card put in after the withdrawal, or one that copies the reply draft
+  pending on the item by then, belongs to a newer draft and is left alone.
 - Stale buttons: `POST /api/v1/inbox/{id}/reply` from a retired card, from any card of the item while no newer draft
   stands, or with the withdrawn words themselves answers `409 {"code":"reply_draft_withdrawn","delivered":"none","retryable":false}`.
   The server cannot tell an old App's send of the copy it still shows from you typing the same words, so those exact

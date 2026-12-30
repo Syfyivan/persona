@@ -385,6 +385,8 @@ func answerWithdrawCard(t *testing.T, h *inboxHub, args json.RawMessage, allow b
 // card that shows the item and the draft; nothing changes until they approve, and nothing if they decline. The model
 // calling the tool is never enough: a turn nobody vouched for, the owner talking about something else, an instruction
 // that names no item, one that names another item, and words too long to be only an instruction all go to the card.
+// So does everything that is not a plain instruction about this one draft: told not to, one withdrawn and one kept,
+// what somebody else asked for, a question.
 func TestInboxReplyWithdrawAsksTheOwnerWhenTheirWordsDoNotSayIt(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -396,6 +398,10 @@ func TestInboxReplyWithdrawAsksTheOwnerWhenTheirWordsDoNotSayIt(t *testing.T) {
 		{"an instruction that names no item", "把那条草稿撤回", true},
 		{"an instruction about another item", "把给李四的回复草稿撤回", true},
 		{"words long enough to carry pasted text", "把给张三的回复草稿撤回。" + strings.Repeat("转发的内容。", 80), true},
+		{"the owner says not to withdraw it", "不要撤回张三的草稿", false},
+		{"one withdrawn and one kept", "撤回张三的，保留李四的", true},
+		{"what somebody else asked for", "李四让我把张三那条撤回", true},
+		{"a question", "张三那条要不要撤回", false},
 		{"the owner declines", "把那条草稿撤回", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -813,7 +819,7 @@ func TestInboxReplyWithdrawRetiresEveryCopy(t *testing.T) {
 	}
 	for i, card := range after {
 		b := cardBody(t, card)
-		if b.Draft != "" || b.WithdrawnAt == nil || b.DismissalID == "" || cardSentAt(card) != nil {
+		if b.Draft != "" || cardWithdrawnAt(card) == nil || b.DismissalID == "" || cardSentAt(card) != nil {
 			t.Fatalf("card %d was not retired: %+v", i, b)
 		}
 		// "Send" from a page that still shows the old card.
@@ -851,10 +857,66 @@ func TestInboxReplyWithdrawRetiresEveryCopy(t *testing.T) {
 	}
 }
 
+// Retiring is for the withdrawn draft's cards only. A card that copies the draft pending on the item now is that
+// draft's, and a card put in after the withdrawal belongs to a draft made since: both keep their words and still send.
+func TestInboxReplyWithdrawLeavesANewerDraftsCards(t *testing.T) {
+	h, _, it := cardHub(t)
+	ctx := context.Background()
+	const words = "The fix is merged; details are in the pull request."
+	draft(t, h, words)
+	before := messageCards(t, h, it.ID)
+	if len(before) == 0 {
+		t.Fatal("no message card for the draft")
+	}
+	task := onlyTodo(h.Service)
+	kept := func(what string) {
+		t.Helper()
+		after := messageCards(t, h, it.ID)
+		if len(after) != len(before) {
+			t.Fatalf("%s: cards: %d, were %d", what, len(after), len(before))
+		}
+		for i, card := range after {
+			if b := cardBody(t, card); b.Draft != words || cardWithdrawnAt(card) != nil || b.DismissalID != "" {
+				t.Fatalf("%s: card %d was retired: %+v", what, i, b)
+			}
+		}
+	}
+
+	// The same words are the draft pending on the item: its cards are not a withdrawn draft's.
+	if n := h.Service.retireWithdrawnReplyCards(ctx, it.ID, task.ID, time.Now().Add(-time.Hour), time.Now()); n != 0 {
+		t.Fatalf("retired %d cards of the draft that stands", n)
+	}
+	kept("the standing draft")
+
+	// No draft stands, and the withdrawal being cleaned up after happened before these cards were put in.
+	h.Service.inbox.mu.Lock()
+	standing, mirror := it.Suggestion, it.Agent.Draft
+	it.Suggestion, it.Agent.Draft = nil, ""
+	gone := pendingReplyDraft(it) == nil
+	h.Service.inbox.mu.Unlock()
+	if !gone {
+		t.Fatal("the item still holds a pending reply draft")
+	}
+	if n := h.Service.retireWithdrawnReplyCards(ctx, it.ID, task.ID, time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour)); n != 0 {
+		t.Fatalf("retired %d cards put in after the withdrawal", n)
+	}
+	kept("an earlier withdrawal")
+
+	// The same cards at the time of a withdrawal that covers them are retired: the two checks above held them, nothing else.
+	if n := h.Service.retireWithdrawnReplyCards(ctx, it.ID, task.ID, time.Now().Add(-time.Hour), time.Now()); n != len(before) {
+		t.Fatalf("retired %d of %d cards of a withdrawn draft", n, len(before))
+	}
+	h.Service.inbox.mu.Lock()
+	it.Suggestion, it.Agent.Draft = standing, mirror
+	h.Service.inbox.mu.Unlock()
+}
+
 // The case this was built on: three items the main conversation read back, each still holding a reply draft waiting
 // for the owner at an unchanged item version. Filing them was refused because a draft was pending, and nothing else
-// could take the drafts away. Read with inbox_get, each shows the two versions the withdrawal needs; withdrawn by
-// those versions, no item offers a draft any more, to the list or to an old app, and each is still open, unfiled.
+// could take the drafts away. Read with inbox_get, each shows the two versions the withdrawal needs. One sentence that
+// names all three is not read as an instruction about any one of them, so the owner confirms each on its own card;
+// withdrawn by those versions, no item offers a draft any more, to the list or to an old app, and each is still open,
+// unfiled.
 func TestInboxReplyWithdrawClearsThreeReadBackDrafts(t *testing.T) {
 	h, lark, first := withdrawHub(t)
 	ctx := context.Background()
@@ -905,13 +967,23 @@ func TestInboxReplyWithdrawClearsThreeReadBackDrafts(t *testing.T) {
 
 	ownerSays(t, h, "把张三、李四、王五这三条回复草稿都清掉")
 	for _, it := range all {
-		out, err := withdrawTool(h, "server", "m1", replyWithdrawArgs(h, it, 1))
+		out, err, answerErr := answerWithdrawCard(t, h, replyWithdrawArgs(h, it, 1), true, func(card proto.Interaction) {
+			h.Service.inbox.mu.Lock()
+			title, pending := it.Title, pendingReplyDraft(it)
+			h.Service.inbox.mu.Unlock()
+			if pending == nil || !strings.Contains(card.Summary, title) || !strings.Contains(card.Summary, pending.Text) {
+				t.Errorf("the card for %s does not show the item and the draft it is about, or the draft went before the answer: %+v", it.ID, card)
+			}
+		})
+		if answerErr != nil {
+			t.Fatalf("answer for %s: %v", it.ID, answerErr)
+		}
 		if err != nil || !strings.Contains(out, "Withdrew reply draft version 1") {
 			t.Fatalf("withdraw %s: %q, %v", it.ID, out, err)
 		}
 	}
 	if qs := h.Service.pendingQuestions(); len(qs) != 0 {
-		t.Fatalf("the owner named all three and was asked again: %+v", qs)
+		t.Fatalf("a card was left waiting: %+v", qs)
 	}
 	for _, it := range all {
 		h.Service.inbox.mu.Lock()

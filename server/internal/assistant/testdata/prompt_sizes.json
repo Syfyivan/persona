@@ -65,6 +65,7 @@
   "mcp_tools.assistant#inbox_move": 735,
   "mcp_tools.assistant#inbox_post": 877,
   "mcp_tools.assistant#inbox_replay": 793,
+  "mcp_tools.assistant#inbox_reply_withdraw": 973,
   "mcp_tools.assistant#inbox_suggest": 3498,
   "mcp_tools.assistant#interaction_answer": 1467,
   "mcp_tools.assistant#kb_get": 1079,

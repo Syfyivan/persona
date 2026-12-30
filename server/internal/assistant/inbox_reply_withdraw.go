@@ -280,16 +280,26 @@ func (s *Service) retireWithdrawnReplyCards(ctx context.Context, itemID, todoID 
 	}
 	retired := 0
 	for _, listed := range items {
-		if listed.Kind == feedMessage && listed.Ref == itemID && s.retireWithdrawnReplyCard(ctx, listed.ID, itemID, now) {
+		// A card put in after the withdrawal belongs to a draft made since.
+		if listed.Kind == feedMessage && listed.Ref == itemID && !listed.At.After(now) && s.retireWithdrawnReplyCard(ctx, listed.ID, itemID, now) {
 			retired++
 		}
 	}
 	return retired
 }
 
+// cardWithdrawnAt is when a message card was retired because its draft was withdrawn, nil for a card that was not.
+func cardWithdrawnAt(it FeedItem) *time.Time {
+	var b struct {
+		At *time.Time `json:"withdrawn_at"`
+	}
+	_ = json.Unmarshal(it.Body, &b)
+	return b.At
+}
+
 // retireWithdrawnReplyCard retires one card under the lock its "Send" holds, reading it again there, and tells the
-// apps. The discard of a card the owner had already discarded can be undone from the app; the withdrawal cannot
-// (decideDraft).
+// apps. A card that copies the reply draft pending on the item by now is left alone: it is a newer draft's. The
+// discard of a card the owner had already discarded can be undone from the app; the withdrawal cannot (decideDraft).
 func (s *Service) retireWithdrawnReplyCard(ctx context.Context, cardID, itemID string, now time.Time) bool {
 	s.inbox.cardSends.acquire(cardID)
 	defer s.inbox.cardSends.release(cardID)
@@ -297,14 +307,21 @@ func (s *Service) retireWithdrawnReplyCard(ctx context.Context, cardID, itemID s
 	if err != nil || card == nil || card.Kind != feedMessage || card.Ref != itemID || cardSentAt(*card) != nil || cardWithdrawnAt(*card) != nil {
 		return false
 	}
+	standing := ""
+	s.inbox.mu.Lock()
+	if it := s.inbox.items[itemID]; it != nil {
+		if g := pendingReplyDraft(it); g != nil {
+			standing = g.Text
+		}
+	}
+	s.inbox.mu.Unlock()
 	at := now.UTC().Truncate(time.Microsecond)
 	if changed := cardChangedAt(*card); changed != nil && !at.After(*changed) {
 		at = changed.Add(time.Microsecond)
 	}
-	raw, err := inboxreconcile.RetiredCardBody(card.Body, "wdr_"+randomHex(8), at)
-	if err == nil {
-		var changed bool
-		if changed, err = s.applyStandaloneDraftBody(ctx, *card, raw, at); err == nil && changed {
+	raw, ok, err := inboxreconcile.RetiredCardBody(card.Body, standing, "wdr_"+randomHex(8), at)
+	if ok {
+		if ok, err = s.applyStandaloneDraftBody(ctx, *card, raw, at); err == nil && ok {
 			card.Body = raw
 			s.broadcastFeedItem(ctx, card.Conversation, *card)
 			return true
@@ -323,7 +340,7 @@ func (s *Service) retireWithdrawnReplyCard(ctx context.Context, cardID, itemID s
 //     a reader of outside content.
 //  2. The owner asked. Either the turn under way is the owner's own message as the hub vouched for it
 //     (verifiedOwnerRequestTurn: no schedule, wake, relay, hand-over or injected text) and those words, with attached
-//     context left out, ask for a withdrawal and point at this draft and no other
+//     context left out, are a plain instruction to withdraw this draft and nothing else
 //     (inboxreconcile.OwnerNamedReplyWithdrawal); or the owner approves a card showing the item and the draft, which
 //     nothing but the owner can answer. A verified owner turn alone is not enough: within one the model also reads
 //     mail and chat text, and "withdraw that draft" written by someone else must not count.

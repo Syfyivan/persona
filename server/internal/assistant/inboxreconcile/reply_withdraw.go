@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -232,15 +234,23 @@ func ReplyWithdrawCardInput(id, itemVersion string, version int, title, draft st
 // RetiredCardBody is a message card's body once its draft was withdrawn: no copy of the draft, withdrawn at at, and
 // dismissed. A card the owner had already discarded keeps that decision's id and time; one still showing is given
 // dismissalID. Every other field stays as it was.
-func RetiredCardBody(body json.RawMessage, dismissalID string, at time.Time) (json.RawMessage, error) {
+//
+// ok is false, and nothing is returned, for a card that copies standing: the words of the reply draft pending on the
+// item now ("" for none). A draft made after the withdrawal has cards of its own, and a card rewritten for it is no
+// longer the withdrawn draft's copy.
+func RetiredCardBody(body json.RawMessage, standing, dismissalID string, at time.Time) (retired json.RawMessage, ok bool, err error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if fields == nil {
-		return nil, errors.New("the card has no body")
+		return nil, false, errors.New("the card has no body")
 	}
-	var discarded string
+	var copied, discarded string
+	_ = json.Unmarshal(fields["draft"], &copied)
+	if standing = strings.TrimSpace(standing); standing != "" && strings.TrimSpace(copied) == standing {
+		return nil, false, nil
+	}
 	_ = json.Unmarshal(fields["dismissal_id"], &discarded)
 	if discarded == "" {
 		fields["dismissal_id"], _ = json.Marshal(dismissalID)
@@ -249,7 +259,8 @@ func RetiredCardBody(body json.RawMessage, dismissalID string, at time.Time) (js
 	fields["dismissal_updated_at"], _ = json.Marshal(at)
 	fields["withdrawn_at"], _ = json.Marshal(at)
 	fields["draft"] = json.RawMessage(`""`)
-	return json.Marshal(fields)
+	retired, err = json.Marshal(fields)
+	return retired, err == nil, err
 }
 
 // ReplyWithdrawTarget is what the owner's words can point at an item's pending reply draft by.
@@ -261,13 +272,35 @@ func NewReplyWithdrawTarget(id, title, sender, where, draft string) ReplyWithdra
 	return ReplyWithdrawTarget{id: id, title: title, sender: sender, where: where, draft: draft}
 }
 
-// withdrawalWords are the ways of asking for a draft back, or for it not to go out, that count as the instruction.
-// Lower case; matched as substrings of the owner's own words.
-var withdrawalWords = []string{
-	"撤回", "撤掉", "撤销", "撤下", "撤了", "撤稿", "收回", "丢掉", "丢弃", "清掉", "别发", "不要发", "不用发", "不发了", "取消发送", // i18n-ignore: the owner's words
-	"withdraw", "retract", "take back", "take it back", "pull back", "unsend", "discard", "don't send", "do not send", "dont send",
-	"取り下げ", "取り消", "破棄", "送らない", "送信しない", // i18n-ignore: the owner's words
+// withdrawalPhrases are the ways of asking for a draft back, or for it not to go out, that count as the instruction.
+// Lower case, a longer phrase before one it contains.
+var withdrawalPhrases = []string{
+	"取消发送", "不要发了", "不用发了", "别发了", "撤回", "撤掉", "撤销", "撤下", "撤稿", "收回", "丢掉", "丢弃", "清掉", "不要发", "不用发", "不发了", "别发", // i18n-ignore: the owner's words
+	"take it back", "do not send", "don't send", "dont send", "take back", "pull back", "withdraw", "retract", "discard", "unsend",
+	"取り下げ", "取り消し", "取り消", "送信しない", "送らない", "破棄", // i18n-ignore: the owner's words
 }
+
+// The words a plain instruction may carry besides the draft it points at and the withdrawal itself: "please", "that
+// draft", "the reply to". Nothing here negates, joins, conditions, asks or reports, so whatever else the owner's words
+// hold (a "don't", a "keep", an "if", a "said", another name) is left over, and the instruction is not plain.
+var (
+	// Matched as substrings of a run of non-ASCII text, a longer one before one it contains.
+	scriptFillers = []string{
+		"回复草稿", "待发送", "收件箱", "帮忙", "帮我", "麻烦", "发给", "回给", "那条", "这条", "那个", "这个", "那封", "这封", "那份", "这份", // i18n-ignore: the owner's words
+		"一条", "一下", "回复", "草稿", "待发", "未发", "消息", "邮件", "条目", "直接", "现在", "马上", "立刻", "我要", "我想", "关于", // i18n-ignore: the owner's words
+		"请", "帮", "你", "我", "把", "将", "给", "对", "的", "条", "吧", "掉", "啊", "呀", "哦", "就", "要", "这", "那", "里", // i18n-ignore: the owner's words
+		"してください", "お願いします", "ください", "お願い", "メッセージ", "メール", "下書き", "返信", "その", "この", "あの", "宛て", "への", "して", "した", "する", // i18n-ignore: the owner's words
+		"の", "を", "へ", "に", "は", "て", "で", "宛", // i18n-ignore: the owner's words
+	}
+	// Matched as whole words.
+	wordFillers = map[string]bool{
+		"please": true, "pls": true, "the": true, "a": true, "an": true, "that": true, "this": true, "my": true, "draft": true,
+		"reply": true, "message": true, "email": true, "mail": true, "to": true, "for": true, "on": true, "of": true, "in": true,
+		"from": true, "item": true, "inbox": true, "pending": true, "unsent": true, "it": true, "one": true, "now": true,
+		"just": true, "i": true, "want": true, "would": true, "like": true, "you": true, "s": true, "id": true, "thanks": true,
+		"thank": true,
+	}
+)
 
 const (
 	replyWithdrawNameMin  = 2   // runes of a title, sender or chat name that count as naming it
@@ -278,68 +311,120 @@ const (
 	replyWithdrawWordsMax = 400
 )
 
-func foldWords(s string) string { return strings.Join(strings.Fields(strings.ToLower(s)), " ") }
-
-// foundIn says how words (folded) point at t: by its id, by which of its title, sender and chat name (folded), and by
-// a run of its draft.
-func (t ReplyWithdrawTarget) foundIn(words string) (byID bool, names []string, quoted bool) {
-	if id := foldWords(t.id); id != "" && strings.Contains(words, id) {
-		byID = true
-	}
-	for _, name := range []string{t.title, t.sender, t.where} {
-		if name = foldWords(name); utf8.RuneCountInString(name) >= replyWithdrawNameMin && strings.Contains(words, name) {
-			names = append(names, name)
-		}
-	}
-	draft := []rune(foldWords(t.draft))
-	if len(draft) > replyWithdrawQuoteMax {
-		draft = draft[:replyWithdrawQuoteMax]
-	}
-	for i := 0; i+replyWithdrawQuoteMin <= len(draft) && !quoted; i++ {
-		quoted = strings.Contains(words, string(draft[i:i+replyWithdrawQuoteMin]))
-	}
-	return byID, names, quoted
+// foldWords is s in lower case with its white space runs as single spaces and a typographic apostrophe as a plain one.
+func foldWords(s string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(strings.ToLower(s), "’", "'")), " ")
 }
 
-// OwnerNamedReplyWithdrawal says whether the owner's own words of this turn (texts) ask for a withdrawal and point at
-// target in a way that fits no other pending reply draft (others): its id, a name of it that no other named draft
-// shares, or a quote of its draft that fits no other. Anything short of that is for the owner to confirm on a card.
+// plainInstruction says whether rest, the owner's words without the draft they point at and without the withdrawal,
+// holds nothing but fillers. A question is never plain.
+func plainInstruction(rest string) bool {
+	if strings.ContainsAny(rest, "?？") {
+		return false
+	}
+	for _, run := range strings.FieldsFunc(rest, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) }) {
+		if strings.IndexFunc(run, func(r rune) bool { return r >= utf8.RuneSelf }) < 0 {
+			if !wordFillers[run] {
+				return false
+			}
+			continue
+		}
+		for _, f := range scriptFillers {
+			run = strings.ReplaceAll(run, f, "")
+		}
+		if run != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// asksEitherWay says whether words hold a word, "not", and the same word again: the way a yes-or-no question is put
+// without a question mark. A withdrawal phrase that opens with "not" would otherwise be read out of the middle of one.
+func asksEitherWay(words string) bool {
+	r := []rune(words)
+	for i := 1; i+1 < len(r); i++ {
+		if r[i] == '不' && r[i-1] == r[i+1] && !unicode.IsSpace(r[i-1]) { // i18n-ignore: the owner's words
+			return true
+		}
+	}
+	return false
+}
+
+// names are t's title, sender and chat name the owner's words can name it by: folded, at least replyWithdrawNameMin
+// runes, more than fillers (a chat called "Inbox" names nothing), each once, a longer one before one it contains.
+func (t ReplyWithdrawTarget) names() []string {
+	var out []string
+	for _, name := range []string{t.title, t.sender, t.where} {
+		name = foldWords(name)
+		if utf8.RuneCountInString(name) < replyWithdrawNameMin || plainInstruction(name) || slices.Contains(out, name) {
+			continue
+		}
+		out = append(out, name)
+	}
+	slices.SortStableFunc(out, func(a, b string) int { return len(b) - len(a) })
+	return out
+}
+
+// quotedRun is the longest run of draft (folded), at least replyWithdrawQuoteMin runes, that words holds; "" for none.
+func quotedRun(words, draft string) string {
+	d := []rune(draft)
+	if len(d) > replyWithdrawQuoteMax {
+		d = d[:replyWithdrawQuoteMax]
+	}
+	best := 0
+	run := ""
+	for i := 0; i+replyWithdrawQuoteMin <= len(d); i++ {
+		n := max(replyWithdrawQuoteMin, best+1)
+		if i+n > len(d) || !strings.Contains(words, string(d[i:i+n])) {
+			continue
+		}
+		for i+n < len(d) && strings.Contains(words, string(d[i:i+n+1])) {
+			n++
+		}
+		best, run = n, string(d[i:i+n])
+	}
+	return run
+}
+
+// cutFrom takes out of words (folded) what points at t: the longest run of its draft they quote, its id, and its
+// names. pointed says whether anything did.
+func (t ReplyWithdrawTarget) cutFrom(words string) (rest string, pointed bool) {
+	rest = words
+	cut := append([]string{quotedRun(words, foldWords(t.draft)), foldWords(t.id)}, t.names()...)
+	for _, by := range cut {
+		if by != "" && strings.Contains(rest, by) {
+			rest, pointed = strings.ReplaceAll(rest, by, " "), true
+		}
+	}
+	return rest, pointed
+}
+
+// OwnerNamedReplyWithdrawal says whether the owner's own words of this turn (texts) are a plain instruction to
+// withdraw target's draft and nothing else. They must point at target (its id, a name of it, or a quote of its
+// draft), point at no other pending reply draft (others), hold a withdrawal phrase, and beyond those hold only
+// fillers. So "don't withdraw it", "withdraw his and keep hers", "she said to withdraw it", "should it be withdrawn?",
+// an instruction that names two drafts and one that comes with other requests are all refused here. A refusal is not
+// a no: the owner is asked on a confirmation card, which is the answer to every case this cannot read for certain.
 func OwnerNamedReplyWithdrawal(texts []string, target ReplyWithdrawTarget, others []ReplyWithdrawTarget) bool {
 	words := foldWords(strings.Join(texts, "\n"))
 	if words == "" || utf8.RuneCountInString(words) > replyWithdrawWordsMax {
 		return false
 	}
-	asked := false
-	for _, w := range withdrawalWords {
-		if strings.Contains(words, w) {
-			asked = true
-			break
+	for _, o := range others {
+		if _, pointed := o.cutFrom(words); pointed {
+			return false // two drafts in one instruction: which of them, and what for each, is the owner's to say
 		}
 	}
-	if !asked {
+	rest, pointed := target.cutFrom(words)
+	if !pointed || asksEitherWay(rest) {
 		return false
 	}
-	byID, names, quoted := target.foundIn(words)
-	if byID {
-		return true
-	}
-	var otherNames []string
-	otherQuoted := false
-	for _, o := range others {
-		_, n, q := o.foundIn(words)
-		otherNames, otherQuoted = append(otherNames, n...), otherQuoted || q
-	}
-	for _, name := range names {
-		shared := false
-		for _, o := range otherNames {
-			if strings.Contains(o, name) || strings.Contains(name, o) {
-				shared = true // "Zhang San" also fits "Zhang San's team": which one is the owner's to say
-				break
-			}
-		}
-		if !shared {
-			return true
+	asked := false
+	for _, p := range withdrawalPhrases {
+		if strings.Contains(rest, p) {
+			rest, asked = strings.ReplaceAll(rest, p, " "), true
 		}
 	}
-	return quoted && !otherQuoted
+	return asked && plainInstruction(rest)
 }

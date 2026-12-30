@@ -98,8 +98,9 @@ func TestWithdrawnReplyRedraftRefused(t *testing.T) {
 	}
 }
 
-// The owner's words that count as asking for this draft back: a withdrawal word together with the item's id, a name of
-// it no other pending draft shares, or a quote of the draft no other draft fits.
+// The owner's words that withdraw a draft without a confirmation card: a plain instruction that points at this draft
+// (its id, a name of it, a quote of it), at no other pending draft, and says nothing else. A negation, a second
+// target, a "keep", reported speech, a question, a condition or another request beside it all leave it to the card.
 func TestOwnerNamedReplyWithdrawal(t *testing.T) {
 	zhang := NewReplyWithdrawTarget("lark:f1:100", "张三", "张三", "", withdrawnWords)
 	li := NewReplyWithdrawTarget("lark:f2:7", "李四", "李四", "", "收到，我明天上午确认之后再回复你，谢谢提醒")
@@ -108,6 +109,7 @@ func TestOwnerNamedReplyWithdrawal(t *testing.T) {
 	english := NewReplyWithdrawTarget("lark:f4:3", "Zhang San", "Zhang San", "", "Sure, I will send the quote over by Thursday evening.")
 	japanese := NewReplyWithdrawTarget("lark:f5:1", "田中さん", "田中さん", "", "承知しました。木曜日の夕方までにお見積りをお送りします。")
 	twin := NewReplyWithdrawTarget("lark:f6:2", "王五", "王五", "", withdrawnWords)
+	generic := NewReplyWithdrawTarget("lark:f7:1", "回复草稿", "", "Inbox", "这周的周报我周五发你")
 	for _, c := range []struct {
 		name   string
 		texts  []string
@@ -116,22 +118,53 @@ func TestOwnerNamedReplyWithdrawal(t *testing.T) {
 		want   bool
 	}{
 		{"names the sender", []string{"把给张三的那条回复草稿撤回"}, zhang, []ReplyWithdrawTarget{li}, true},
+		{"names the sender, with a please", []string{"请撤回给张三的回复"}, zhang, []ReplyWithdrawTarget{li}, true},
+		{"says it is not to be sent", []string{"张三那条不发了"}, zhang, []ReplyWithdrawTarget{li}, true},
+		{"says both, in two clauses", []string{"张三那条别发了，撤掉"}, zhang, []ReplyWithdrawTarget{li}, true},
 		{"names the id", []string{"Withdraw the draft on lark:f1:100"}, zhang, []ReplyWithdrawTarget{li, namesake}, true},
 		{"quotes the draft", []string{"不要发“可以，周四下班前把报价发给你”这条"}, zhang, []ReplyWithdrawTarget{li}, true},
-		{"the instruction in a later message of the turn", []string{"先等等", "张三那条撤掉"}, zhang, []ReplyWithdrawTarget{li}, true},
-		{"names several items, each its own", []string{"把张三和李四的草稿都撤回"}, zhang, []ReplyWithdrawTarget{li}, true},
-		{"names several items, the other one", []string{"把张三和李四的草稿都撤回"}, li, []ReplyWithdrawTarget{zhang}, true},
 		{"English", []string{"Please don't send the reply to Zhang San"}, english, []ReplyWithdrawTarget{li}, true},
+		{"English, a typographic apostrophe", []string{"Please don’t send the reply to Zhang San"}, english, []ReplyWithdrawTarget{li}, true},
 		{"English, whatever the case and spacing", []string{"WITHDRAW   the reply to\nzhang san"}, english, []ReplyWithdrawTarget{li}, true},
 		{"Japanese", []string{"田中さんへの返信は取り下げてください"}, japanese, []ReplyWithdrawTarget{li}, true},
+
 		{"no withdrawal word", []string{"张三那条草稿怎么样了"}, zhang, []ReplyWithdrawTarget{li}, false},
 		{"a withdrawal word and no item", []string{"把那条草稿撤回"}, zhang, []ReplyWithdrawTarget{li}, false},
 		{"names another item only", []string{"把给李四的回复草稿撤回"}, zhang, []ReplyWithdrawTarget{li}, false},
 		{"a name two pending drafts share", []string{"把给张三的回复草稿撤回"}, zhang, []ReplyWithdrawTarget{namesake}, false},
 		{"a name inside another pending draft's name", []string{"把张三的团队那条撤回"}, zhang, []ReplyWithdrawTarget{team}, false},
 		{"the longer name is not taken for the shorter either", []string{"把张三的团队那条撤回"}, team, []ReplyWithdrawTarget{zhang}, false},
+		{"a name that is only filler words", []string{"把回复草稿撤回"}, generic, nil, false},
 		{"a quote too short to tell", []string{"不要发“可以，周四”这条"}, zhang, []ReplyWithdrawTarget{li}, false},
 		{"a quote two pending drafts share", []string{"不要发“可以，周四下班前把报价发给你”这条"}, zhang, []ReplyWithdrawTarget{twin}, false},
+		{"an id inside a longer id", []string{"withdraw lark:f1:1000"}, zhang, nil, false},
+
+		{"told not to withdraw it", []string{"不要撤回张三的草稿"}, zhang, nil, false},
+		{"told not to withdraw it, another way", []string{"别撤回张三那条"}, zhang, nil, false},
+		{"told to hold it for now", []string{"先别发张三那条"}, zhang, nil, false},
+		{"withdrawn and taken back in one breath", []string{"张三那条撤回，不对，别撤"}, zhang, nil, false},
+		{"one withdrawn and one kept", []string{"撤回张三的，保留李四的"}, zhang, nil, false},
+		{"one withdrawn and one kept, both pending", []string{"撤回张三的，保留李四的"}, zhang, []ReplyWithdrawTarget{li}, false},
+		{"two drafts in one instruction", []string{"把张三和李四的草稿都撤回"}, zhang, []ReplyWithdrawTarget{li}, false},
+		{"two drafts in one instruction, the other one", []string{"把张三和李四的草稿都撤回"}, li, []ReplyWithdrawTarget{zhang}, false},
+		{"what someone else asked for", []string{"李四让我把张三那条撤回"}, zhang, nil, false},
+		{"what the sender said", []string{"张三说把那条草稿撤回"}, zhang, nil, false},
+		{"a question", []string{"张三那条要不要撤回"}, zhang, nil, false},
+		{"a question that holds a withdrawal phrase", []string{"张三那条要不要发"}, zhang, nil, false},
+		{"the same question, asked of themselves", []string{"我要不要发张三那条"}, zhang, nil, false},
+		{"a question about sending", []string{"张三那条发不发了"}, zhang, nil, false},
+		{"a withdrawal that may have happened", []string{"张三那条撤了"}, zhang, nil, false},
+		{"a question, by its particle", []string{"张三那条撤回吗"}, zhang, nil, false},
+		{"a question, by its mark", []string{"张三那条撤回？"}, zhang, nil, false},
+		{"a report that it was done, not an instruction", []string{"张三那条撤回了"}, zhang, nil, false},
+		{"a condition", []string{"如果张三还没回就撤回张三那条"}, zhang, nil, false},
+		{"another request beside it", []string{"把张三那条撤回，然后帮我订会议室"}, zhang, nil, false},
+		{"an earlier message of the turn says to wait", []string{"先等等", "张三那条撤掉"}, zhang, []ReplyWithdrawTarget{li}, false},
+		{"English, told not to", []string{"Don't withdraw the reply to Zhang San"}, english, nil, false},
+		{"English, one withdrawn and one kept", []string{"Withdraw the reply to Zhang San and keep the one to Li Si"}, english, nil, false},
+		{"English, what the sender said", []string{"Zhang San said to withdraw the draft"}, english, nil, false},
+		{"Japanese, told not to", []string{"田中さんへの返信は取り下げないでください"}, japanese, nil, false},
+
 		{"no words", nil, zhang, nil, false},
 		{"only spaces", []string{"  ", "\n"}, zhang, nil, false},
 		{"too long to be only an instruction", []string{"把给张三的回复草稿撤回。" + strings.Repeat("转发的内容。", 80)}, zhang, nil, false},
@@ -224,9 +257,9 @@ func TestRetiredCardBody(t *testing.T) {
 	}
 	stamp := at.Format(time.RFC3339Nano)
 
-	raw, err := RetiredCardBody(json.RawMessage(`{"draft":"`+withdrawnWords+`","from":"张三","item_id":"lark:f1:100"}`), "wdr_1", at)
-	if err != nil {
-		t.Fatal(err)
+	raw, ok, err := RetiredCardBody(json.RawMessage(`{"draft":"`+withdrawnWords+`","from":"张三","item_id":"lark:f1:100"}`), "", "wdr_1", at)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
 	}
 	got := read(raw)
 	if got["draft"] != "" || got["withdrawn_at"] != stamp || got["dismissal_id"] != "wdr_1" || got["dismissed_at"] != stamp ||
@@ -234,9 +267,10 @@ func TestRetiredCardBody(t *testing.T) {
 		t.Errorf("a card still showing: %s", raw)
 	}
 
-	raw, err = RetiredCardBody(json.RawMessage(`{"draft":"`+withdrawnWords+`","dismissal_id":"dsm_9","dismissed_at":"2026-12-30T08:00:00Z"}`), "wdr_1", at)
-	if err != nil {
-		t.Fatal(err)
+	// A newer draft with other words stands on the item: this card still copies the withdrawn one.
+	raw, ok, err = RetiredCardBody(json.RawMessage(`{"draft":"`+withdrawnWords+`","dismissal_id":"dsm_9","dismissed_at":"2026-12-30T08:00:00Z"}`), "改到周五再发", "wdr_1", at)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
 	}
 	got = read(raw)
 	if got["draft"] != "" || got["withdrawn_at"] != stamp || got["dismissal_id"] != "dsm_9" || got["dismissed_at"] != "2026-12-30T08:00:00Z" ||
@@ -244,17 +278,30 @@ func TestRetiredCardBody(t *testing.T) {
 		t.Errorf("a card the owner had discarded: %s", raw)
 	}
 
-	raw, err = RetiredCardBody(json.RawMessage(`{"draft":"x","dismissal_id":"","dismissed_at":null}`), "wdr_2", at)
-	if err != nil {
-		t.Fatal(err)
+	raw, ok, err = RetiredCardBody(json.RawMessage(`{"draft":"x","dismissal_id":"","dismissed_at":null}`), "", "wdr_2", at)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
 	}
 	if got = read(raw); got["dismissal_id"] != "wdr_2" || got["dismissed_at"] != stamp {
 		t.Errorf("an empty dismissal id: %s", raw)
 	}
 
+	// A card that copies the draft pending on the item now belongs to that draft, whatever the white space around it.
+	for _, standing := range []string{withdrawnWords, "  " + withdrawnWords + "\n"} {
+		for _, body := range []string{`{"draft":"` + withdrawnWords + `","item_id":"lark:f1:100"}`, `{"draft":" ` + withdrawnWords + ` "}`} {
+			if raw, ok, err := RetiredCardBody(json.RawMessage(body), standing, "wdr_3", at); err != nil || ok || raw != nil {
+				t.Errorf("a card of the standing draft %q, body %s: %s %v %v", standing, body, raw, ok, err)
+			}
+		}
+	}
+	// A card with no draft left on it copies nothing, so no standing draft keeps it.
+	if raw, ok, err = RetiredCardBody(json.RawMessage(`{"draft":"","item_id":"lark:f1:100"}`), withdrawnWords, "wdr_4", at); err != nil || !ok {
+		t.Errorf("a card with no draft: %s %v %v", raw, ok, err)
+	}
+
 	for _, body := range []string{``, `null`, `[]`, `"draft"`, `{"draft":`} {
-		if raw, err := RetiredCardBody(json.RawMessage(body), "wdr_1", at); err == nil {
-			t.Errorf("%q: %s", body, raw)
+		if raw, ok, err := RetiredCardBody(json.RawMessage(body), "", "wdr_1", at); err == nil || ok {
+			t.Errorf("%q: %s %v", body, raw, ok)
 		}
 	}
 }
