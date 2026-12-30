@@ -161,7 +161,7 @@ func DecisionOriginShort(l i18n.Lang, loc *time.Location, outsideID, outsideKind
 }
 
 // DecisionBackgroundText renders a decision's full one-line background including origin and status.
-func DecisionBackgroundText(l i18n.Lang, loc *time.Location, outsideID, outsideKind, outsideSource, outsideBg, stands string, from *assistantwire.TodoDecisionOrigin, byLeader, byRoutine, byHub string) string {
+func DecisionBackgroundText(l i18n.Lang, loc *time.Location, outsideID, outsideKind, outsideSource, outsideBg, stands string, from *assistantwire.TodoDecisionOrigin, byOwner, byLeader, byRoutine, byHub string) string {
 	if outsideID != "" {
 		line := i18n.T(l, "assistant-reports.decision_outside_source_"+outsideKind, i18n.Args{"source": outsideSource})
 		if outsideBg != "" {
@@ -182,6 +182,10 @@ func DecisionBackgroundText(l i18n.Lang, loc *time.Location, outsideID, outsideK
 	args := i18n.Args{"where": where, "date": from.At.In(loc).Format("2006-01-02"), "message": from.Message}
 	origin := "assistant-reports.decision_from_assistant"
 	switch from.StartedBy {
+	case byOwner: // the owner's, with none of their messages held to as the request: said without quoting one
+		if !from.ByAssistant {
+			origin = "assistant-reports.decision_from_owner_unquoted"
+		}
 	case byLeader:
 		origin = "assistant-reports.decision_from_leader"
 	case byRoutine:

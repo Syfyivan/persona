@@ -223,7 +223,10 @@ type briefRecord struct {
 	// Request: the owner's message, nil when the work was not started on one (StartedBy says by whom) or it could not
 	// be read. Trigger is what the turn that handed the work out followed instead (supervision, followup, routine,
 	// conversation, notice, meeting, wake), TriggerTitle its one line; Reason is why, as whoever started it said.
+	// RequestUnpinned: the owner started the turn that handed this out and wrote more than once in it, so the work is
+	// theirs but Request stays empty rather than naming a message it may not have come from.
 	Request                     *BriefRequest         `json:"request,omitempty"`
+	RequestUnpinned             bool                  `json:"request_unpinned,omitempty"`
 	StartedBy                   string                `json:"started_by"`
 	Trigger                     string                `json:"trigger,omitempty"`
 	TriggerTitle                string                `json:"trigger_title,omitempty"`
@@ -241,6 +244,17 @@ type briefRecord struct {
 	// agent was handed, which is not the owner's words, and nothing else was invented.
 	Reconstructed bool   `json:"reconstructed,omitempty"`
 	Handover      string `json:"handover,omitempty"`
+	// asBrief: briefOrigin sets it when the owner's words in Request were queued into a running turn. It is what a new
+	// task's brief records instead (forBrief); every other reader keeps Request, the newest thing the owner said.
+	asBrief *briefRecord
+}
+
+// forBrief is the origin as a new task's brief records it (briefOrigin).
+func (r briefRecord) forBrief() briefRecord {
+	if r.asBrief != nil {
+		return *r.asBrief
+	}
+	return r
 }
 
 // briefState is what happened to a brief since (the state column).
@@ -1223,10 +1237,15 @@ func (s *Service) backfillBriefs(ctx context.Context, tasks []Todo) {
 const briefExternalSupervision = "<外部督办>" // i18n-ignore: the literal prefix of that message
 
 // ownerAsked: the owner themselves started this work. Their message is the request and it is not an outside
-// supervisor's relay.
+// supervisor's relay; or they wrote several in the turn and none is held to (RequestUnpinned).
 func ownerAsked(b TaskBrief) bool {
-	return b.StartedBy == briefByOwner && b.Request != nil &&
-		!strings.HasPrefix(strings.TrimSpace(b.Request.Text), briefExternalSupervision)
+	if b.StartedBy != briefByOwner {
+		return false
+	}
+	if b.Request == nil {
+		return b.RequestUnpinned
+	}
+	return !strings.HasPrefix(strings.TrimSpace(b.Request.Text), briefExternalSupervision)
 }
 
 // ---- who asked ----
@@ -1256,9 +1275,32 @@ func (s *Service) briefOrigin(ctx context.Context, machine, conversation string)
 		return rec
 	}
 	it := res.Items[i]
+	var said *briefRecord // the owner's words, when they were queued into a turn that another input started
 	if words != "" {
 		rec.Request, rec.StartedBy = ownerRequest(words, it.TS, conversation, it.ID), briefByOwner
-		return rec
+		// What the owner wrote while a turn was running did not start it (turnread.OwnerBriefStanding): those words
+		// stay the newest thing they said, and a new task's brief records the turn's start instead (forBrief).
+		standing, start, followed := turnread.OwnerBriefStanding(res.Items, i, stripContext)
+		brief := briefRecord{StartedBy: briefByUnknown, Conversation: conversation}
+		switch standing {
+		case turnread.BriefPinned:
+			return rec
+		case turnread.BriefUnpinned:
+			// Theirs, held to none of the messages; never an outside supervisor's relay (ownerAsked).
+			brief.StartedBy = briefByOwner
+			brief.RequestUnpinned = !slices.ContainsFunc(res.Items[start:i+1], func(x proto.Item) bool {
+				return x.Role == "user" && x.Kind == proto.KindText &&
+					strings.HasPrefix(strings.TrimSpace(stripContext(x.Text)), briefExternalSupervision)
+			})
+			rec.asBrief = &brief
+			return rec
+		case turnread.BriefStartUnseen:
+			rec.asBrief = &brief
+			return rec
+		}
+		// The input the running turn followed, told as it is below.
+		owners := rec
+		said, rec, it, source = &owners, brief, res.Items[start], followed
 	}
 	rec.StartedBy = briefByAssistant
 	if s.supervisionRoleOf(ctx, conversation).IsLeader() {
@@ -1290,6 +1332,10 @@ func (s *Service) briefOrigin(ctx context.Context, machine, conversation string)
 		rec.TriggerTitle = it.Injected.Line
 	}
 	rec.TriggerTitle = clip(oneLine(rec.TriggerTitle), 120)
+	if said != nil {
+		said.asBrief = &rec
+		return *said
+	}
 	return rec
 }
 
@@ -1303,6 +1349,9 @@ func (s *Service) callerOrigin(ctx context.Context, conversation string) briefRe
 	if aside, ok := ctx.Value(asideCallerKey{}).(asideCallerRef); ok && aside.source == conversation {
 		rec := s.briefOrigin(ctx, c.machine, aside.session)
 		rec.Conversation = conversation
+		if rec.asBrief != nil {
+			rec.asBrief.Conversation = conversation
+		}
 		return rec
 	}
 	return s.briefOrigin(ctx, c.machine, conversation)

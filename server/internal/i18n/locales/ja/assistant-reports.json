@@ -139,6 +139,7 @@
   "decision_where_named": "会話「{title}」",
   "decision_where_other": "Persona との会話",
   "decision_from_owner": "{where}より、{date}：「{message}」",
+  "decision_from_owner_unquoted": "あなたが {date} に{where}で開始",
   "decision_from_assistant": "アシスタントが {date} に{where}で開始",
   "decision_from_leader": "リーダーの会話が {date} に{where}で開始",
   "decision_from_routine": "定期タスクが {date} に{where}で開始",

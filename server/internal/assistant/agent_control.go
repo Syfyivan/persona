@@ -595,7 +595,7 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 			s.dropAdoption(ctx, todo.ID, err)
 			return Todo{}, false, fmt.Errorf("supervise it: %w", err)
 		}
-		origin := s.callerOrigin(ctx, self)
+		origin := s.callerOrigin(ctx, self).forBrief()
 		if opts.contract != nil {
 			origin.taskContract = opts.contract.withDefaultWorkMode(false)
 		}

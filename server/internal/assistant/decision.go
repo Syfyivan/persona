@@ -352,6 +352,9 @@ func (s *Service) decisionBackground(ctx context.Context, t Todo) (*askFrom, str
 		case brief.Request != nil && strings.TrimSpace(brief.Request.Text) != "":
 			from.Message, from.At, from.ByAssistant = clipWordSafe(oneLine(brief.Request.Text), 200), brief.Request.At, false
 			return from, s.decisionStands(t)
+		case brief.RequestUnpinned: // theirs, held to no message: told as started by them, quoting none
+			from.StartedBy, from.ByAssistant = briefByOwner, false
+			return from, s.decisionStands(t)
 		case brief.StartedBy != briefByUnknown && brief.StartedBy != briefByOwner && brief.StartedBy != "":
 			from.StartedBy = brief.StartedBy
 			return from, s.decisionStands(t)
@@ -416,7 +419,7 @@ func decisionOriginShort(l i18n.Lang, loc *time.Location, a *acceptAsk) string {
 // backgroundText is a decision's one line of background: where its task came from, when, and where it stands. "" for
 // an ask that has none (not a decision, or one from before #3804).
 func backgroundText(l i18n.Lang, loc *time.Location, a *acceptAsk) string {
-	return permconfirm.DecisionBackgroundText(l, loc, a.OutsideID, string(outsideKind(a)), a.OutsideSource, a.OutsideBackground, a.Stands, a.From, briefByLeader, briefByRoutine, briefByHub)
+	return permconfirm.DecisionBackgroundText(l, loc, a.OutsideID, string(outsideKind(a)), a.OutsideSource, a.OutsideBackground, a.Stands, a.From, briefByOwner, briefByLeader, briefByRoutine, briefByHub)
 }
 
 // decisionLines are what a decision adds to its push and its card below the verdict and the recommendation: the

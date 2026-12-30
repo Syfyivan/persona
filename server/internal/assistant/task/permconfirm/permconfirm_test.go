@@ -625,3 +625,24 @@ func TestCrossMachineGrantTargetBinding(t *testing.T) {
 		t.Fatalf("wrong machine accepted on execution start: %v", err)
 	}
 }
+
+// A decision on work the owner started, with none of their messages held to as the request, says they started it
+// and quotes nothing. One that quotes their message, and one recorded as started by the assistant, read as before.
+func TestDecisionBackgroundTellsAnUnquotedOwnerStartAsTheirs(t *testing.T) {
+	at := time.Date(2026, 11, 7, 9, 0, 0, 0, time.UTC)
+	render := func(lang string, from assistantwire.TodoDecisionOrigin) string {
+		from.Main, from.At, from.StartedBy = true, at, "owner"
+		return permconfirm.DecisionBackgroundText(i18n.Lang(lang), time.UTC, "", "", "", "", "", &from, "owner", "leader", "routine", "hub")
+	}
+	for lang, want := range map[string][3]string{
+		"en":      {"Started by you on 2026-11-07, in the main conversation", "From the main conversation, 2026-11-07: “Book the trip”", "Started by the assistant on 2026-11-07, in the main conversation"},
+		"zh-Hans": {"你于 2026-11-07 在主对话发起", "来自主对话，2026-11-07：「Book the trip」", "助理于 2026-11-07 在主对话发起"},
+		"ja":      {"あなたが 2026-11-07 にメインの会話で開始", "メインの会話より、2026-11-07：「Book the trip」", "アシスタントが 2026-11-07 にメインの会話で開始"},
+	} {
+		for i, from := range []assistantwire.TodoDecisionOrigin{{}, {Message: "Book the trip"}, {ByAssistant: true}} {
+			if got := render(lang, from); got != want[i] {
+				t.Errorf("%s case %d: background %q, want %q", lang, i, got, want[i])
+			}
+		}
+	}
+}

@@ -59,6 +59,56 @@ func TestSelectBriefInput(t *testing.T) {
 	}
 }
 
+func TestOwnerBriefStanding(t *testing.T) {
+	owner := proto.Item{Role: "user", Kind: proto.KindText, Text: "Book the trip."}
+	queued := proto.Item{Role: "user", Kind: proto.KindText, Text: "Also check the visa rules.", Queued: true}
+	earlierQueued := proto.Item{Role: "user", Kind: proto.KindText, Text: "And the hotel.", Queued: true}
+	reply := proto.Item{Role: "assistant", Kind: proto.KindText, Text: "On it."}
+	wake := proto.Item{Role: "system", Kind: proto.KindNotice, Wake: true, Text: "Background task update"}
+	continuation := proto.Item{Role: "user", Kind: proto.KindText,
+		Text: prompts.MessageSourceText("Choose a compliant alternative.", &proto.MessageSource{Kind: proto.SourceAutoContinue})}
+	textWake := proto.Item{Role: "user", Kind: proto.KindText, Wake: true}
+	patrol := proto.Item{Role: "user", Kind: proto.KindText, Text: "Run the check.", Source: &proto.MessageSource{Kind: proto.SourcePatrol}}
+	relay := proto.Item{Role: "user", Kind: proto.KindText, Text: "From a leader.", Source: &proto.MessageSource{Kind: proto.SourceConversation}}
+
+	for _, tc := range []struct {
+		name     string
+		items    []proto.Item
+		standing turnread.BriefStanding
+		start    int
+		kind     string
+	}{
+		{"the owner's message started its turn", []proto.Item{owner, reply}, turnread.BriefPinned, 0, ""},
+		{"a later message that started its own turn", []proto.Item{owner, reply, owner}, turnread.BriefPinned, 2, ""},
+		{"written again while their own turn ran", []proto.Item{owner, reply, queued}, turnread.BriefUnpinned, 0, ""},
+		{"written twice while their own turn ran", []proto.Item{owner, earlierQueued, reply, queued}, turnread.BriefUnpinned, 0, ""},
+		{"written while a routine's run was going", []proto.Item{owner, reply, patrol, queued}, turnread.BriefFollowed, 2, proto.SourcePatrol},
+		{"written while a relayed message was handled", []proto.Item{relay, earlierQueued, queued}, turnread.BriefFollowed, 0, proto.SourceConversation},
+		{"written while a user-text wake was handled", []proto.Item{owner, reply, textWake, queued}, turnread.BriefFollowed, 2, ""},
+		{"written while a continued wake was handled", []proto.Item{owner, reply, wake, continuation, queued}, turnread.BriefFollowed, 2, ""},
+		{"written after a notice wake resumed their turn", []proto.Item{owner, reply, wake, queued}, turnread.BriefUnpinned, 0, ""},
+		{"the turn's start is outside the page", []proto.Item{reply, earlierQueued, queued}, turnread.BriefStartUnseen, -1, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chosen, _, words := turnread.SelectBriefInput(tc.items, channelpace.ClipContext)
+			if words == "" {
+				t.Fatalf("selected (%d, %q), want an owner's message with words", chosen, words)
+			}
+			standing, start, source := turnread.OwnerBriefStanding(tc.items, chosen, channelpace.ClipContext)
+			kind := ""
+			if source != nil {
+				kind = source.Kind
+			}
+			if standing != tc.standing || start != tc.start || kind != tc.kind {
+				t.Fatalf("standing = (%d, %d, %q), want (%d, %d, %q)", standing, start, kind, tc.standing, tc.start, tc.kind)
+			}
+			if tc.standing == turnread.BriefFollowed && source == nil && !tc.items[start].Wake {
+				t.Fatalf("followed input %d has neither a source nor a wake", start)
+			}
+		})
+	}
+}
+
 func TestSelectBriefInputOwnerContext(t *testing.T) {
 	for input, want := range map[string]string{
 		"<persona-context kind=\"context\" title=\"x\" url=\"\">\nSnapshot\n</persona-context>\nThe owner’s question":                               "The owner’s question",

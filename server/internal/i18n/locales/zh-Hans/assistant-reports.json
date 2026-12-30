@@ -139,6 +139,7 @@
   "decision_where_named": "对话「{title}」",
   "decision_where_other": "和 Persona 的一个对话",
   "decision_from_owner": "来自{where}，{date}：「{message}」",
+  "decision_from_owner_unquoted": "你于 {date} 在{where}发起",
   "decision_from_assistant": "助理于 {date} 在{where}发起",
   "decision_from_leader": "负责人对话于 {date} 在{where}发起",
   "decision_from_routine": "例行任务于 {date} 在{where}发起",

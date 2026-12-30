@@ -260,7 +260,7 @@ func (s *Service) planBriefsFromOrigin(ctx context.Context, machine, conversatio
 			o := s.briefOrigin(ctx, machine, conversation)
 			origin = &o
 		}
-		rec := *origin
+		rec := origin.forBrief()
 		if current, ok := s.committedBriefOfTodo(t.ReuseTodo); ok {
 			if contract.changesFrom(current) != (taskContract{}) {
 				reused, _ := s.todoNow(t.ReuseTodo)

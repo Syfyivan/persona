@@ -139,6 +139,7 @@
   "decision_where_named": "the conversation “{title}”",
   "decision_where_other": "a conversation with Persona",
   "decision_from_owner": "From {where}, {date}: “{message}”",
+  "decision_from_owner_unquoted": "Started by you on {date}, in {where}",
   "decision_from_assistant": "Started by the assistant on {date}, in {where}",
   "decision_from_leader": "Started by a leader conversation on {date}, in {where}",
   "decision_from_routine": "Started by a routine on {date}, in {where}",

@@ -368,6 +368,7 @@ func (s *Service) prepareAgentTask(ctx context.Context, conversation string, m D
 			return Todo{}, "", false
 		}
 	}
+	origin = origin.forBrief()
 	if len(distinct) == 0 {
 		s.briefFor(ctx, origin, todo, nil, 0)
 	} else {
