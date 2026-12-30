@@ -150,6 +150,12 @@ type superviseSignal struct {
 	// Handoff is an idle-shaped report that an owner's decision or review rework did not reach the agent.
 	// It is not a turn-end stop, so a native wakeup must not defer it.
 	Handoff bool
+	// HandoffCause names what a Handoff hands the supervisor in place of a stopped turn (handoffUndeliveredDecision,
+	// handoffFindingDrop); "" for every other handoff. The code raising the signal sets it: nothing reads it back from
+	// Key, which a newer idle replaces, or from Detail, which is localized prose. It survives that replacement
+	// (preserveIdleHandoff); only when the replacing idle is an explicit not-done judgment (Unfinished) does the
+	// digest add that the Agent stopped unfinished, never for an idle that merely waits.
+	HandoffCause string `json:"handoff_cause,omitempty"`
 	// ParkWake marks a sigReview that a park watch raised after its condition fired: a distinct external event
 	// opened a new review round even when the worker's last answer is unchanged. Its round Key must participate
 	// in the semantic fingerprint, or the previous round's identical-answer receipt swallows the wake (#26188).
@@ -1257,13 +1263,30 @@ func (s *Service) queueSignal(g superviseSignal) {
 	s.queueSignalReplacing(nil, g)
 }
 
-// preserveIdleHandoff lets a newer turn idle replace the handoff's key without erasing the undelivered decision.
+// The owner's answers a Handoff hands the supervisor (superviseSignal.HandoffCause).
+const (
+	handoffUndeliveredDecision = "undelivered_decision" // recorded, but no Agent could take it
+	handoffFindingDrop         = "finding_drop"         // an investigation finding's disposal, kept for the supervisor
+)
+
+// preserveIdleHandoff lets a newer turn idle replace the handoff's key without erasing the undelivered decision. The
+// handoff's cause stays with its detail; whether that idle was judged not done stays the idle's own (Unfinished).
 func preserveIdleHandoff(cur, next superviseSignal) superviseSignal {
 	if cur.Kind == sigIdle && next.Kind == sigIdle && cur.Handoff && !next.Handoff {
 		next.Handoff = true
 		next.Detail = cur.Detail
+		next.HandoffCause = cur.HandoffCause
 	}
 	return next
+}
+
+// digestHandover is what the digest tells of g's handoff: the owner's answer it hands over, and whether a later turn
+// was judged not done. Nothing for a stopped turn or any other signal.
+func digestHandover(g superviseSignal) (cause string, stoppedUnfinished bool) {
+	if g.Kind != sigIdle || !g.Handoff {
+		return "", false
+	}
+	return g.HandoffCause, g.Unfinished
 }
 
 // reportStopHold is how long a report its Agent makes before it stops (report_to_supervisor: done, blocked, a

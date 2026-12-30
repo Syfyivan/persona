@@ -1000,6 +1000,29 @@ func TestUndeliveredDecisionBypassesSupervisionBatchAndCooldown(t *testing.T) {
 	if !g.Handoff || !strings.Contains(g.Detail, "Use the agreed option") {
 		t.Fatalf("decision was not routed to supervision: %+v", g)
 	}
+	// The handoff names its cause, and a newer idle that replaces its key keeps the cause and the detail. Only an
+	// explicit not-done judgment adds that the Agent stopped unfinished; an idle that merely waits does not.
+	if cause, stopped := digestHandover(g); g.HandoffCause != handoffUndeliveredDecision || cause != handoffUndeliveredDecision || stopped {
+		t.Fatalf("handoff cause = %q, told as %q stopped=%v", g.HandoffCause, cause, stopped)
+	}
+	for _, unfinished := range []bool{true, false} {
+		next := mergeTwoSignals(g, superviseSignal{Todo: todo.ID, Kind: sigIdle, Key: "turn", Detail: "judged", Unfinished: unfinished})
+		cause, stopped := digestHandover(next)
+		if next.Key != "turn" || !next.Handoff || next.Detail != g.Detail || cause != handoffUndeliveredDecision || stopped != unfinished {
+			t.Fatalf("idle (unfinished=%v) over the handoff = %+v, told as %q stopped=%v", unfinished, next, cause, stopped)
+		}
+	}
+	rework := superviseSignal{Todo: todo.ID, Kind: sigIdle, Key: "review@run", Handoff: true, Detail: "rework"}
+	if cause, _ := digestHandover(mergeTwoSignals(rework, superviseSignal{Todo: todo.ID, Kind: sigIdle, Key: "turn", Unfinished: true})); cause != "" {
+		t.Fatalf("another handoff was told as %q", cause)
+	}
+	if cause, stopped := digestHandover(superviseSignal{Todo: todo.ID, Kind: sigIdle, Key: "turn", Unfinished: true}); cause != "" || stopped {
+		t.Fatalf("a stopped turn was told as a handoff: %q stopped=%v", cause, stopped)
+	}
+	var saved superviseSignal
+	if raw, err := json.Marshal(g); err != nil || json.Unmarshal(raw, &saved) != nil || saved.HandoffCause != g.HandoffCause {
+		t.Fatalf("saved handoff cause = %q (%v)", saved.HandoffCause, err)
+	}
 	for _, batch := range []time.Duration{0, time.Hour} {
 		if wait, ok := digestWaitWithBatch(g.At, g.At, []superviseSignal{g}, s.superviseTimings(), batch); !ok || wait != 0 {
 			t.Fatalf("decision delayed by %s with batch %s", wait, batch)

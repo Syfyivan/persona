@@ -504,14 +504,14 @@ func TestIssue17981FindingDropHandsBackWithoutStalingReport(t *testing.T) {
 		s.supervise.mu.Lock()
 		defer s.supervise.mu.Unlock()
 		for _, g := range s.supervise.pending {
-			if g.Todo == todo.ID && g.Kind == sigIdle && g.Handoff && strings.Contains(g.Detail, decisionID) &&
+			if g.Todo == todo.ID && g.Kind == sigIdle && g.Handoff && g.HandoffCause == handoffFindingDrop && strings.Contains(g.Detail, decisionID) &&
 				strings.Contains(g.Detail, "Drop") {
 				return true
 			}
 		}
 		for _, list := range s.supervise.queued {
 			if slices.ContainsFunc(list, func(g superviseSignal) bool {
-				return g.Todo == todo.ID && g.Kind == sigIdle && g.Handoff && strings.Contains(g.Detail, decisionID) &&
+				return g.Todo == todo.ID && g.Kind == sigIdle && g.Handoff && g.HandoffCause == handoffFindingDrop && strings.Contains(g.Detail, decisionID) &&
 					strings.Contains(g.Detail, "Drop")
 			}) {
 				return true

@@ -505,7 +505,8 @@ func (s *Service) decisionNotDelivered(ctx context.Context, id string, askedAt t
 // did not reach the Agent (reason: why).
 func (s *Service) handUndeliveredDecision(ctx context.Context, id string, askedAt time.Time, choice, reason string) {
 	s.signal(superviseSignal{Todo: id, Kind: sigIdle, Key: "undelivered|" + askedAt.UTC().Format(time.RFC3339Nano), Handoff: true,
-		Detail: i18n.T(s.botLang(ctx), "assistant-reports.decision_not_delivered", i18n.Args{"decision": clip(oneLine(choice), 200), "error": reason})})
+		HandoffCause: handoffUndeliveredDecision, Detail: i18n.T(s.botLang(ctx), "assistant-reports.decision_not_delivered",
+			i18n.Args{"decision": clip(oneLine(choice), 200), "error": reason})})
 }
 
 // acceptTry marks task id verified; result.taken is false when already handled, never asked, or asked before the latest

@@ -506,6 +506,7 @@ func (s *Service) settleFindingDrop(ctx context.Context, t Todo, a *acceptAsk, c
 	l := s.botLang(ctx)
 	s.signal(superviseSignal{
 		Todo: id, Kind: sigIdle, Key: "finding-drop|" + a.AskedAt.UTC().Format(time.RFC3339Nano), Handoff: true,
+		HandoffCause: handoffFindingDrop,
 		Detail: i18n.T(l, "assistant-reports.finding_drop_to_supervisor", i18n.Args{
 			"finding": finding, "decision": row.ID, "option": clip(oneLine(choice), 120),
 		}),

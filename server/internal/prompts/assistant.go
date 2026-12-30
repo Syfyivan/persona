@@ -969,6 +969,8 @@ type SuperviseEntry struct {
 	OriginID, OriginTitle, OriginLink string
 	Quiet                             bool               // the user was not pushed about it
 	UserStopped                       bool               // interrupted: user stopped the turn in the agent rather than a model error
+	Handover                          string             // idle: the owner's answer handed over instead of a stopped turn ("undelivered_decision", "finding_drop"); "" otherwise
+	StoppedUnfinished                 bool               // idle with Handover: a later turn was judged not done, so the entry says both; false for one that only waits
 	Orphan                            string             // orphaned: why nobody works on it (error, closed, offline)
 	Review                            *SuperviseReviewed // review: what the independent reviewer found (#2173), nil when none ran
 	// report: what its agent reported (progress, question, blocked, done), its words, evidence and step.
