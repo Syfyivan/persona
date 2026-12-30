@@ -535,6 +535,76 @@ func TestBriefOriginAfterPolicyContinuation(t *testing.T) {
 	}
 }
 
+// A task handed out while the newest thing the owner wrote was queued into a running turn names no message of theirs
+// in its brief, and a note routed to the task afterwards does not become its request on a decision. Only a turn the
+// owner started keeps the owner-only acceptance push: not an outside supervisor's relay, not a turn whose start is
+// out of reach. A message that started its turn, and a record without the mark, read as before.
+func TestBriefWithholdsTheRequestAfterAQueuedMessage(t *testing.T) {
+	const said, note = "please fix the login crash", "also swap the app icon"
+	for _, tc := range []struct {
+		name            string
+		start           string // what started the turn; "" when the page does not reach it
+		queued          bool
+		by              string
+		request         bool
+		unpinned, asked bool
+		cardBy          string
+		cardByAssistant bool
+	}{
+		{"the message started its turn", said, false, briefByOwner, true, false, true, "", false},
+		{"the owner wrote again mid-turn", said, true, briefByOwner, false, true, true, briefByOwner, false},
+		{"an outside supervisor's relay and a queued message", briefExternalSupervision + " fix the login crash", true, briefByOwner, false, false, false, "", true},
+		{"only the queued message is in reach", "", true, briefByUnknown, false, false, false, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, asked := briefService(t, said)
+			var items []proto.Item
+			if tc.start != "" {
+				items = append(items, proto.Item{ID: "m1", Seq: 1, TS: asked, Role: "user", Kind: proto.KindText, Text: tc.start})
+			}
+			if tc.queued {
+				items = append(items, proto.Item{ID: "m2", Seq: 2, TS: asked.Add(time.Minute), Role: "user", Kind: proto.KindText,
+					Text: "and check the signup page", Queued: true})
+			}
+			f.setItems(items...)
+			if got, isErr := tool(t, s, "task_plan", briefTask(nil)); isErr {
+				t.Fatal(got)
+			}
+			waitFor(t, "the agent", func() bool { return len(onlyTodo(s).Agents) == 1 })
+			todo := onlyTodo(s)
+			b, ok := s.briefOfTodo(todo.ID)
+			if !ok || b.StartedBy != tc.by || (b.Request != nil) != tc.request || b.RequestUnpinned != tc.unpinned ||
+				b.RequestWithheld != tc.queued || ownerAsked(b) != tc.asked {
+				t.Fatalf("brief = %+v with request %+v", b.briefRecord, b.Request)
+			}
+			want := ""
+			if tc.request {
+				if want = said; b.Request.Text != said || b.Request.MessageID != "m1" {
+					t.Fatalf("request = %+v, want the message that started the turn", b.Request)
+				}
+			}
+			ctx := context.Background()
+			if _, err := s.appendFeed(ctx, todo.Origin, feedRouted, todo.ID, map[string]string{"text": note}); err != nil {
+				t.Fatal(err)
+			}
+			from, _ := s.decisionBackground(ctx, todoNow(s, todo.ID))
+			if from.Message != want || from.StartedBy != tc.cardBy || from.ByAssistant != tc.cardByAssistant {
+				t.Fatalf("decision from %+v, want message %q by %q", from, want, tc.cardBy)
+			}
+			if tc.by != briefByUnknown {
+				return
+			}
+			// The same record without the mark is an older one: the first note the owner routed to it still stands in.
+			s.tbriefs.mu.Lock()
+			s.tbriefs.briefs[s.tbriefs.links[todo.ID].Brief].rec.RequestWithheld = false
+			s.tbriefs.mu.Unlock()
+			if from, _ := s.decisionBackground(ctx, todoNow(s, todo.ID)); from.Message != note || from.ByAssistant {
+				t.Fatalf("an older record: decision from %+v, want the routed note", from)
+			}
+		})
+	}
+}
+
 // A scope change is an entry in the brief's log that applies the new criteria; the brief itself stays. One that adds a
 // step only the owner may allow is refused unless the owner's message started the turn; agent_supervise on one's own
 // task goes through the same log. The change is in the next briefing, once.

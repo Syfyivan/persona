@@ -225,8 +225,12 @@ type briefRecord struct {
 	// conversation, notice, meeting, wake), TriggerTitle its one line; Reason is why, as whoever started it said.
 	// RequestUnpinned: the owner started the turn that handed this out and wrote more than once in it, so the work is
 	// theirs but Request stays empty rather than naming a message it may not have come from.
+	// RequestWithheld: the newest thing the owner wrote was queued into a running turn when this was handed out, so
+	// nothing they wrote then or later is attributed as its request (decisionBackground). A brief without it and
+	// without a Request is an older record, or one whose conversation could not be read.
 	Request                     *BriefRequest         `json:"request,omitempty"`
 	RequestUnpinned             bool                  `json:"request_unpinned,omitempty"`
+	RequestWithheld             bool                  `json:"request_withheld,omitempty"`
 	StartedBy                   string                `json:"started_by"`
 	Trigger                     string                `json:"trigger,omitempty"`
 	TriggerTitle                string                `json:"trigger_title,omitempty"`
@@ -1281,7 +1285,7 @@ func (s *Service) briefOrigin(ctx context.Context, machine, conversation string)
 		// What the owner wrote while a turn was running did not start it (turnread.OwnerBriefStanding): those words
 		// stay the newest thing they said, and a new task's brief records the turn's start instead (forBrief).
 		standing, start, followed := turnread.OwnerBriefStanding(res.Items, i, stripContext)
-		brief := briefRecord{StartedBy: briefByUnknown, Conversation: conversation}
+		brief := briefRecord{StartedBy: briefByUnknown, Conversation: conversation, RequestWithheld: true}
 		switch standing {
 		case turnread.BriefPinned:
 			return rec

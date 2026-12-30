@@ -358,6 +358,8 @@ func (s *Service) decisionBackground(ctx context.Context, t Todo) (*askFrom, str
 		case brief.StartedBy != briefByUnknown && brief.StartedBy != briefByOwner && brief.StartedBy != "":
 			from.StartedBy = brief.StartedBy
 			return from, s.decisionStands(t)
+		case brief.RequestWithheld: // no message was held to when it was handed out: a later note is not its request
+			return from, s.decisionStands(t)
 		}
 	}
 	// The first thing the owner typed to this task: a routed item that is neither Persona's (from) nor an answer the hub
