@@ -319,7 +319,7 @@ func foldWords(s string) string {
 // plainInstruction says whether rest, the owner's words without the draft they point at and without the withdrawal,
 // holds nothing but fillers. A question is never plain.
 func plainInstruction(rest string) bool {
-	if strings.ContainsAny(rest, "?？") {
+	if strings.ContainsAny(rest, "?？") { // i18n-ignore: the question marks the owner may type, half and full width
 		return false
 	}
 	for _, run := range strings.FieldsFunc(rest, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) }) {
