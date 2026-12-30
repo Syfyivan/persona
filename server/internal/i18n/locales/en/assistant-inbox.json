@@ -1,4 +1,6 @@
 {
+  "reply_withdraw_card": "Withdraw this reply draft for “{title}”? Nothing will be sent, and the item stays in your Inbox.\n{draft}",
+  "reply_withdrawn": "This reply draft was withdrawn at your request, so it wasn’t sent. Write a new reply or ask for a new draft.",
   "reply_target_changed": "New messages arrived in this conversation. Review them and update the draft before sending.",
   "reply_target_changed_latest": "New messages arrived in this conversation (latest: {latest}). Review them and update the draft before sending.",
   "by_rules": "By rules",

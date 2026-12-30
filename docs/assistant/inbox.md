@@ -850,6 +850,7 @@ A `received` entry's `via` is the item's `source`; a `triaged` entry's is `assis
 | `self_replied` | You reply directly at the source, outside Persona: "You replied in the source"; without a processing conversation the item becomes done (`done_by=replied`), while with one it stays open in `waiting` or `agent` | Source page |
 | `failed` | Handling fails / times out (`detail` = reason) | Expand inline |
 | `concluded` | Manager conclusion (`detail` = conclusion) | Expand inline |
+| `withdrawn` | The main conversation withdraws a pending reply draft on your instruction: "Reply draft withdrawn at your request" (`detail` = the draft, `via=user`, `link` = the main conversation). **An added kind outside the contract table** ("Withdrawing a reply draft" below) | Expand inline |
 | `done` | Handled: "You marked done" / "You ignored it" / "Read elsewhere; done" / "Muted, done" / "Manager reviewed; no action needed." **An added kind outside the contract table**; Apps render unknown kinds from `text` with a generic icon | Expand inline |
 
 - Stored in item JSON (`inbox_items.data`, no new table), IDs `c1`, `c2`… increasing indefinitely; discard oldest beyond 50.
@@ -1091,6 +1092,55 @@ confirmable in new Apps. With reply policy absent or disabled, `/reply`, `/done`
 
 - Local model 1 verification: `PERSONA_LIVE_AI='{"base_url":"…","api_key_file":"…","model":"…"}'` runs `TestInboxModelsLive`
   in the manager package: `go test -run InboxModelsLive ./internal/assistant`, on the hub machine, with the key file there.
+
+### Withdrawing a reply draft
+
+The main conversation can take back one pending reply draft when you tell it to, with the tool `inbox_reply_withdraw`
+(`server/internal/assistant/inbox_reply_withdraw.go`; the decisions that need only facts about the item are in
+`server/internal/assistant/inboxreconcile/reply_withdraw.go`). It removes
+that draft and nothing else: the item stays open with its messages, tier, tasks, follow-up and chain, and the chain gains a
+`withdrawn` entry. It is not Done, not a rejection (which asks the handling chat for a rewrite) and not a write-back
+from another conversation; before it existed a draft you no longer wanted could only leave by one of those.
+
+**Who may ask.** The call names the item, the item `version` and the draft's `suggestion_version`, both shown by
+`inbox_get`. The server checks three things itself and never takes the model's word for them:
+
+- The caller is the saved main conversation on the assistant's computer. A handling chat, any other conversation, a
+  side chat speaking for the main conversation and a conversation reading outside content are refused.
+- You asked. Either the turn under way is your own message as the hub vouched for it, and your words (attached context
+  left out, at most 400 characters) contain a withdrawal word and point at this item and at no other pending draft: its
+  id, a title, sender or chat name that no other pending draft shares, or at least 12 characters quoted from the draft.
+  Or you approve a card that shows the item and the draft; only you can answer it. Text the model read in a message, a
+  forward or a tool result is never an instruction, so anything short of your own matching words goes to the card.
+- The item and the draft are still the versions named, checked when the call arrives and again when the withdrawal
+  runs. New messages, a rewritten draft or a filed item leave everything as it is (a card approved after such a change
+  answers `approval_stale`).
+
+**What is refused.** A draft whose reply is being sent, whose delivery is not known, or that was sent is never
+touched. A withdrawal takes the same per-item send lock as every reply, and a confirmed draft reserves its attempt
+before sending, so a withdrawal and a send of one draft cannot both succeed. A withdrawal that could not be saved is
+undone and the call fails; the draft is back as it was.
+
+**What is cleared.**
+
+- The versioned suggestion: `POST /api/v1/inbox/{id}/suggestion` with that version answers `409 suggestion_stale`.
+- The old-App mirror (`agent.draft`, `agent.note`, `agent.state = drafted`).
+- Every unsent message card about the item in the linked task's conversation: each gets `withdrawn_at`, an empty
+  `draft` and a dismissal, and the apps are told. A card you had only discarded on another device is retired the same
+  way and its discard can no longer be undone.
+- Stale buttons: `POST /api/v1/inbox/{id}/reply` from a retired card, from any card of the item while no newer draft
+  stands, or with the withdrawn words themselves answers `409 {"code":"reply_draft_withdrawn","delivered":"none","retryable":false}`.
+  The server cannot tell an old App's send of the copy it still shows from you typing the same words, so those exact
+  words are refused while the item stands where the draft answered it, and for 30 minutes after newer messages. Any
+  other words, and a newer draft with the same words, send as usual.
+
+The item remembers its last 8 withdrawals in `withdrawn_replies` (stored, never listed).
+
+**No draft comes back by itself.** The handling chat's next reply draft for the same messages is refused. New
+messages, your instruction or "try again" on the item, a draft you request from the composer (`/draft`) and a
+conversation you hand the item to all draft as before.
+
+Repeating the call for a version already withdrawn answers that it was, and changes nothing.
 
 ### Wording of drafts: tone cards
 

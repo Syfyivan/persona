@@ -450,8 +450,9 @@ func inboxReadItemLocked(b *inboxBook, it *InboxItem) inboxreconcile.ReadItem {
 	if it.Handling != nil {
 		r = r.WithHandling(it.Handling.State, it.Handling.Error)
 	}
-	if it.Suggestion != nil {
-		r = r.WithSuggestion(it.Suggestion.Kind, it.Suggestion.Note, it.Suggestion.Text)
+	if g := currentSuggestion(it); g != nil {
+		// An old app's draft counts too (version 1): inbox_reply_withdraw names the version shown here.
+		r = r.WithSuggestion(g.Kind, g.Note, g.Text).WithSuggestionVersion(g.Version)
 	}
 	followNext, parentKind, parentID := "", "", ""
 	if it.Follow != nil {

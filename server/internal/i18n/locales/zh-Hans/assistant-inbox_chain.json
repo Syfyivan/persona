@@ -26,6 +26,7 @@
   "confirmed": "你确认了",
   "confirmed_edited": "你确认了（改过文字）",
   "rejected": "你驳回了",
+  "withdrawn": "已按你的要求撤回这条回复草稿",
   "instructed": "你说：{text}",
   "self_replied": "你在{source}里回复了",
   "self_reacted": "你在{source}里点了表情确认",

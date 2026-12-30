@@ -1170,6 +1170,9 @@ func (s *Service) replyInboxDoFull(ctx context.Context, id, text, clientID strin
 	once := r.(*inboxReply)
 	once.Acquire()
 	defer once.Release()
+	if err := s.withdrawnReplySendRefused(ctx, id, text, fromCard, followDirect); err != nil {
+		return InboxItem{}, err // a withdrawn draft's stale copy (inbox_reply_withdraw.go)
+	}
 	if attempt != nil || legacyMirrorVersion != 0 || workbenchSend {
 		// The per-item send mutex and an edit veto may both wait. Reauthorize both schemas and visibility against fresh
 		// configuration immediately before the outward call; a display-cache or pre-wait snapshot is not sufficient.

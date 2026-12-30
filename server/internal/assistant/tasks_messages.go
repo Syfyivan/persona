@@ -214,6 +214,9 @@ func (s *Service) cardSent(ctx context.Context, cardID, itemID string) (bool, er
 	if err != nil {
 		return false, err
 	}
+	if card != nil && card.Kind == feedMessage && card.Ref == itemID && cardWithdrawnAt(*card) != nil {
+		return false, errReplyDraftWithdrawn // retired with its withdrawn draft (inbox_reply_withdraw.go): not undone
+	}
 	if card != nil && card.Kind == feedMessage && card.Ref == itemID && cardDismissalID(*card) != "" {
 		return false, errDraftDismissed
 	}

@@ -163,7 +163,7 @@ func (s *Service) decideDraft(ctx context.Context, id string, draft *string, und
 			messageVersion = it.Last
 		}
 		s.inbox.mu.Unlock()
-		if cardSentAt(*card) != nil || filed {
+		if cardSentAt(*card) != nil || filed || undoID != "" && cardWithdrawnAt(*card) != nil { // a withdrawn draft's discard is not undone (inbox_reply_withdraw.go)
 			return FeedItem{}, errDraftStale
 		}
 		var body map[string]json.RawMessage

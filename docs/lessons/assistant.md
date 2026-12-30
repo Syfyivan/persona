@@ -2005,3 +2005,25 @@ A real sign-in attempt through ego lite ran into four walls in a row:
   inherit the caller's environment. The value has to go in on the script's stdin (`docs/extensions/secret-providers.md`,
   "The hand-off to one Agent run"). `secret_env` also refuses values under 16 bytes, so an account name goes in the prompt
   (#30248, #30256).
+
+## A draft discarded in one place stayed sendable in another
+
+A reply draft has several copies: the item's suggestion, the copy old apps read, and a message card per conversation
+it was shown in. Discarding one card hides that card only. Nothing the main conversation could call took the draft
+itself back, and an item with a pending suggestion cannot be filed.
+
+- "Do not send this" has to end the source and every copy in one change; an action on one copy leaves the others one
+  touch from sending.
+- A button already on a screen cannot be recalled, so the server refuses by what the request carries. An old app sends
+  the draft's words as a plain reply with no version. The item therefore remembers what was withdrawn and refuses those
+  words while it still stands at the messages the draft answered, and for 30 minutes after newer ones arrive.
+- Withdrawing and sending take the same two locks. "Send" on a card takes the card's lock and then the item's send
+  lease, so the withdrawal gives the lease back before it touches the cards. Holding both the other way round
+  deadlocks against a send that is waiting.
+- The model asking is not the owner asking. The server reads the owner's own words of the turn and accepts them only
+  when they plainly ask for a withdrawal of that one draft; a negation, a second target, reported speech or anything
+  else unclear goes to a card only the owner can answer.
+- The decisions that need only facts about the item live in `inboxreconcile` with their tests; the root package keeps
+  the locking, the save and the cards. The root only shrinks, so check its limits before adding a file there.
+
+Details: `docs/assistant/inbox.md`, "Withdrawing a reply draft".

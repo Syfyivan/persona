@@ -199,6 +199,9 @@ type InboxItem struct {
 	RejectedReplyDrafts  []string                  `json:"rejected_reply_drafts,omitempty"`
 	HandedDrafts         []string                  `json:"handed_drafts,omitempty"`
 	HandedCards          outboundvoice.HandedCards `json:"handed_cards,omitempty"`
+	// WithdrawnReplies are the reply drafts withdrawn on the owner's instruction (inbox_reply_withdraw.go), the newest
+	// kept: a stale send of one is refused and its source position is not drafted for again unasked. Not listed.
+	WithdrawnReplies     []inboxWithdrawnReply `json:"withdrawn_replies,omitempty"`
 	replyClassifySerial  uint64
 	receivedInCollection bool
 	// RuleOf is Last when a rule tier stands while later passes retry the model (inbox_triage.go, #8298).
@@ -363,6 +366,7 @@ func (it *InboxItem) listed() InboxItem {
 	c.NeedsYouAlert = nil
 	c.ReplyContentSources, c.ReplyContextTruncated, c.MailBodyTruncated = nil, false, nil
 	c.ReplyInstruction, c.RejectedReplyDraft, c.RejectedReplyDrafts, c.HandedDrafts, c.HandedCards = nil, "", nil, nil, nil
+	c.WithdrawnReplies = nil
 	c.Status = it.status()
 	c.Mentioned = inboxcontext.ItemMentioned(it.Kind, it.Lark, it.Doc, it.Moment)
 	c.Now, c.TitleBy = it.nowKey(), ""

@@ -1,4 +1,6 @@
 {
+  "reply_withdraw_card": "撤回给「{title}」的这条回复草稿？不会发出任何内容，这条消息仍留在收件箱。\n{draft}",
+  "reply_withdrawn": "这条回复草稿已按你的要求撤回，没有发出去。要回复的话，重新写一条，或者让我再起草。",
   "reply_target_changed": "会话有新消息，原回复建议已过期，请先查看或重新起草。",
   "reply_target_changed_latest": "会话有新消息（最新一条：{latest}），原回复建议已过期，请先查看或重新起草。",
   "by_rules": "按规则",

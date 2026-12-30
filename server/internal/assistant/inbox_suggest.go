@@ -604,6 +604,10 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 		b.mu.Unlock()
 		return it.ID, nil, nil, false, false, linkRes, errStaleInboxTurn
 	}
+	if err := withdrawnReplyRedraftRefused(it, in.Kind, in.Handback, from); err != nil {
+		b.mu.Unlock()
+		return it.ID, nil, nil, false, false, linkRes, err // the owner withdrew this draft (inbox_reply_withdraw.go)
+	}
 	now := time.Now().UTC()
 	w := beginWrite(it)
 	if r := in.Reported; r != nil {

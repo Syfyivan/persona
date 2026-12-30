@@ -138,6 +138,7 @@ type ReadItem struct {
 	handlingState     string
 	handlingReason    string
 	suggestionKind    string
+	suggestionVersion int
 	suggestionSummary string
 	suggestionText    string
 	followNext        string
@@ -180,6 +181,12 @@ func (r ReadItem) WithHandling(state, reason string) ReadItem {
 // WithSuggestion attaches pending suggestion metadata and draft text.
 func (r ReadItem) WithSuggestion(kind, summary, text string) ReadItem {
 	r.suggestionKind, r.suggestionSummary, r.suggestionText = kind, summary, text
+	return r
+}
+
+// WithSuggestionVersion attaches the pending suggestion's version, which inbox_reply_withdraw must name.
+func (r ReadItem) WithSuggestionVersion(version int) ReadItem {
+	r.suggestionVersion = version
 	return r
 }
 
@@ -428,6 +435,9 @@ func FormatDetail(it ReadItem) string {
 		var parts []string
 		if it.suggestionKind != "" {
 			parts = append(parts, "kind="+it.suggestionKind)
+		}
+		if it.suggestionVersion > 0 {
+			parts = append(parts, fmt.Sprintf("suggestion_version=%d", it.suggestionVersion))
 		}
 		if it.suggestionSummary != "" {
 			parts = append(parts, clipText(singleLine(it.suggestionSummary), maxReadSnippetRunes))

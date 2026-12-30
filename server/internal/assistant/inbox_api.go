@@ -239,6 +239,11 @@ func (s *Service) inboxRoutes() {
 		} else {
 			it, err = send()
 		}
+		if errors.Is(err, errReplyDraftWithdrawn) { // a stale copy of a withdrawn draft (inbox_reply_withdraw.go)
+			apierr.WriteBody(w, http.StatusConflict, map[string]any{"code": replyDraftWithdrawnCode,
+				"error": i18n.T(i18n.OfWriter(w), "assistant-inbox.reply_withdrawn"), "retryable": false, "delivered": "none"})
+			return
+		}
 		if inboxcontext.WriteReplyCodedError(w, errors.Is(err, errInboxInvalidSender),
 			errors.Is(err, errInboxSenderChanged), errors.Is(err, errMailReplyTargetChanged),
 			errors.Is(err, errDraftDismissed), errors.Is(err, errInboxItemDone)) {

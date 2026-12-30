@@ -30,6 +30,7 @@
   "confirmed": "You confirmed",
   "confirmed_edited": "You confirmed (edited)",
   "rejected": "You rejected it",
+  "withdrawn": "Reply draft withdrawn at your request",
   "instructed": "You said: {text}",
   "self_replied": "You replied in {source}",
   "self_reacted": "You acknowledged it in {source} with a reaction",

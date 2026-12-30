@@ -26,6 +26,7 @@
   "confirmed": "あなたが確認",
   "confirmed_edited": "あなたが確認（文面を変更）",
   "rejected": "あなたが却下",
+  "withdrawn": "ご指示により返信の下書きを取り下げました",
   "instructed": "あなたの指示：{text}",
   "self_replied": "{source}で返信しました",
   "self_reacted": "{source}でリアクションして確認しました",
