@@ -84,7 +84,6 @@ import persona.core.designsystem.naturalWaitKindLabel
 import persona.core.designsystem.naturalWaitSummary
 import persona.core.designsystem.operationFeedback
 import persona.core.domain.tasks.ParkedTaskGroup
-import persona.core.domain.tasks.RunningEntry
 import persona.core.domain.tasks.TasksStore
 import persona.core.domain.tasks.groupParkedTasks
 import persona.core.domain.tasks.openMergePRs
@@ -127,14 +126,15 @@ internal class ParkedTrayUiState {
     }
 }
 
+/** [groups]: Waiting's rows as the panel lists them ([groupParkedTasks]), the same list its title counts. */
 internal fun LazyListScope.parkedTrayItems(
-    parked: List<RunningEntry>,
+    groups: List<ParkedTaskGroup>,
     allTodos: List<Todo>,
     nowMs: Long,
     host: AssistantTaskHost,
     uiState: ParkedTrayUiState,
 ) {
-    if (parked.isEmpty()) {
+    if (groups.isEmpty()) {
         item(key = "parked:empty") {
             JEmptyState(
                 stringResource(R.string.chat_tray_parked_empty),
@@ -144,7 +144,6 @@ internal fun LazyListScope.parkedTrayItems(
         }
         return
     }
-    val groups = groupParkedTasks(parked, allTodos, nowMs)
     val todoById = allTodos.associateBy { it.id }
     items(groups, key = { "parked:${it.item.key}" }) { group ->
         val parentId = group.item.todo.id

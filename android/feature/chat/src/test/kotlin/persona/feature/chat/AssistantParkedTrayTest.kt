@@ -65,6 +65,7 @@ import persona.core.contracts.generated.TodoWait
 import persona.core.contracts.generated.TodoWaitContact
 import persona.core.contracts.generated.TodoWaitKind
 import persona.core.contracts.generated.TodoWaitPRBlocker
+import persona.core.contracts.generated.TodoWaitParty
 import persona.core.contracts.generated.TodoWaitWatch
 import persona.core.contracts.generated.TodoWaitWatchFailure
 import persona.core.contracts.generated.TodoWaitWatchFailureCode
@@ -409,6 +410,115 @@ class AssistantParkedTrayTest {
         rule.onNodeWithTag("assistant-tray-parked").assertIsDisplayed()
         rule.onNodeWithText("0 items", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText("No tasks parked", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    private fun partyTodo(id: String, title: String, wait: TodoWait? = null, partOf: String? = null) =
+        Todo(id = id, title = title, origin = "main", partOf = partOf, wait = wait, createdAt = nowIso, updatedAt = nowIso)
+
+    private fun partyWait(kind: TodoWaitKind, party: TodoWaitParty?, on: String, hoursAgo: Long) =
+        TodoWait(kind = kind, waitingOn = on, since = nowInstant.minusSeconds(hoursAgo * 3600).toString(), party = party)
+
+    private fun showCollapsedTrays(todos: List<Todo>) {
+        val host = hostFor(todos)
+        val store = AppStyleStore(rule.activity)
+        val trayState = AssistantTrayState()
+        rule.setContent {
+            CompositionLocalProvider(LocalAppStyleStore provides store) {
+                PersonaTheme(reduceMotion = true) {
+                    AssistantTrays(
+                        host, trayState, emptyList(), emptyList(), { 640.dp },
+                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {},
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+    }
+
+    private fun entryNumbers(text: String) =
+        rule.onAllNodes(hasText(text) and hasAnyAncestor(hasTestTag("assistant-entry-parked")), useUnmergedTree = true)
+
+    @Test
+    fun `a tray holding only the assistant recheck opens from its entry and its title counts the row it lists`() {
+        val recheck = partyTodo("p-recheck", "Look at the venue quote again",
+            partyWait(TodoWaitKind.Date, TodoWaitParty.Assistant, "$currentYear-12-09 09:00", hoursAgo = 30))
+        val step = partyTodo("p-recheck-step", "Compare the two quotes", partOf = "p-recheck")
+        showCollapsedTrays(listOf(recheck, step))
+
+        // The entry is there with no number of its own: nothing here waits on other people or events.
+        rule.onNodeWithTag("assistant-entry-parked").assertIsDisplayed()
+        entryNumbers("0").assertCountEquals(0)
+        entryNumbers("1").assertCountEquals(0)
+        rule.onAllNodesWithTag("assistant-tray-parked").assertCountEquals(0)
+
+        rule.onNodeWithTag("assistant-entry-parked").performClick()
+        rule.waitForIdle()
+
+        // The panel's title counts the one group it lists, never the entry's zero.
+        rule.onNodeWithTag("assistant-tray-parked").assertIsDisplayed()
+        rule.onNodeWithText("1 item", useUnmergedTree = true).assertIsDisplayed()
+        rule.onAllNodesWithText("0 items", useUnmergedTree = true).assertCountEquals(0)
+        entryNumbers("0").assertCountEquals(0)
+        entryNumbers("1").assertCountEquals(0)
+        rule.onNodeWithTag("assistant-parked-row-p-recheck").assertIsDisplayed()
+
+        // Its idle step is folded under it and is not counted again when shown.
+        rule.onAllNodesWithTag("assistant-parked-row-p-recheck-step").assertCountEquals(0)
+        val toggle = rule.onNodeWithTag("assistant-parked-subtasks-toggle-p-recheck")
+        assertEquals("Collapsed", toggle.fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription))
+        toggle.performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("assistant-parked-row-p-recheck-step").assertIsDisplayed()
+        // Back at the title, which is the list's first item: still the one group, and the entry still has no number.
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("1 item"))
+        rule.onNodeWithText("1 item", useUnmergedTree = true).assertIsDisplayed()
+        rule.onAllNodesWithText("2 items", useUnmergedTree = true).assertCountEquals(0)
+        entryNumbers("0").assertCountEquals(0)
+        entryNumbers("1").assertCountEquals(0)
+    }
+
+    @Test
+    fun `rechecks mixed with outside waits keep the entry's number and the panel's title apart`() {
+        val recheck = partyTodo("p-recheck", "Look at the venue quote again",
+            partyWait(TodoWaitKind.Date, TodoWaitParty.Assistant, "$currentYear-12-09 09:00", hoursAgo = 30))
+        val recheckStep = partyTodo("p-recheck-step", "Compare the two quotes", partOf = "p-recheck")
+        val venue = partyTodo("p-venue", "Book the venue",
+            partyWait(TodoWaitKind.ExternalEvent, TodoWaitParty.Event, "the venue's contract", hoursAgo = 48))
+        val venueChild = partyTodo("p-venue-child", "Confirm the catering", partOf = "p-venue",
+            wait = partyWait(TodoWaitKind.PersonReply, TodoWaitParty.SomeoneElse, "the caterer", hoursAgo = 24))
+        val legacy = partyTodo("p-legacy", "Order the badges", partyWait(TodoWaitKind.Parked, null, "the printer", hoursAgo = 12))
+        showCollapsedTrays(listOf(recheck, recheckStep, venue, venueChild, legacy))
+
+        // The entry: what waits on other people and events, each tree once; the recheck is not in it.
+        rule.onNodeWithTag("assistant-entry-parked").assertIsDisplayed()
+        entryNumbers("2").assertCountEquals(1)
+        entryNumbers("3").assertCountEquals(0)
+
+        rule.onNodeWithTag("assistant-entry-parked").performClick()
+        rule.waitForIdle()
+
+        // The panel: every top-level group it lists, the recheck too.
+        rule.onNodeWithTag("assistant-tray-parked").assertIsDisplayed()
+        rule.onNodeWithText("3 items", useUnmergedTree = true).assertIsDisplayed()
+        rule.onAllNodesWithText("2 items", useUnmergedTree = true).assertCountEquals(0)
+        entryNumbers("2").assertCountEquals(1)
+        for (id in listOf("p-venue", "p-recheck", "p-legacy")) {
+            rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-parked-row-$id"))
+            rule.onNodeWithTag("assistant-parked-row-$id").assertIsDisplayed()
+        }
+
+        // Folded subtasks are not rows of their own, and showing them changes neither number.
+        rule.onAllNodesWithTag("assistant-parked-row-p-venue-child").assertCountEquals(0)
+        rule.onAllNodesWithTag("assistant-parked-row-p-recheck-step").assertCountEquals(0)
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-parked-subtasks-toggle-p-venue"))
+        rule.onNodeWithTag("assistant-parked-subtasks-toggle-p-venue").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("assistant-parked-row-p-venue-child").assertIsDisplayed()
+        // The title is the list's first item and may have scrolled away: bring it back, then read it.
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("3 items"))
+        rule.onNodeWithText("3 items", useUnmergedTree = true).assertIsDisplayed()
+        rule.onAllNodesWithText("4 items", useUnmergedTree = true).assertCountEquals(0)
+        entryNumbers("2").assertCountEquals(1)
     }
 
     @Test

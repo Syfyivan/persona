@@ -84,6 +84,7 @@ import persona.core.domain.tasks.retryLauncher
 import persona.core.domain.tasks.TasksStore
 import persona.core.domain.tasks.assistantEntries
 import persona.core.domain.tasks.finishedSummary
+import persona.core.domain.tasks.groupParkedTasks
 import persona.core.domain.tasks.showsJustFinished
 import persona.core.domain.tasks.triage
 import persona.core.domain.tasks.triageStatus
@@ -570,6 +571,11 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                 Modifier.layoutId(AssistantTrayCardSlot).fillMaxWidth().testTag("assistant-tray-${tray.tag}"),
                 padding = dimensions.cardPadding,
             ) {
+                // Waiting's panel lists its top-level groups, and its title counts those same groups (a folded
+                // subtask is never counted again). The entry's number is another thing: what waits on other people
+                // and events, without the assistant's own rechecks.
+                val parkedNow = maxOf(nowMs, System.currentTimeMillis())
+                val parkedGroups = if (tray == AssistantTray.Parked) groupParkedTasks(entries.parked, todos, parkedNow) else emptyList()
                 LazyColumn(
                     modifier = Modifier.testTag("assistant-tray-list"),
                     contentPadding = PaddingValues(bottom = Tokens.Space.xs),
@@ -578,7 +584,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                         val count = when (tray) {
                             AssistantTray.NeedsYou -> needsCount
                             AssistantTray.Running -> runningProjection.count
-                            AssistantTray.Parked -> entries.parkedCount
+                            AssistantTray.Parked -> parkedGroups.size
                             AssistantTray.Finished -> entries.finished.size
                             AssistantTray.HeldPushes -> heldGroups.total
                         }
@@ -716,9 +722,9 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                         // newest first, seen or not; one nobody opened yet is new (#10922). The board lists the older ones.
                         AssistantTray.Parked -> {
                             parkedTrayItems(
-                                parked = entries.parked,
+                                groups = parkedGroups,
                                 allTodos = todos,
-                                nowMs = maxOf(nowMs, System.currentTimeMillis()),
+                                nowMs = parkedNow,
                                 host = host,
                                 uiState = parkedTrayState,
                             )
