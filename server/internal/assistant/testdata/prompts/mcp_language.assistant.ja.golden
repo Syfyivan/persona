@@ -6511,7 +6511,8 @@
           "type": "integer"
         }
       }
-    }
+    },
+    "defer_loading": true
   },
   {
     "name": "task_list",
