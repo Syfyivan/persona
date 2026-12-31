@@ -1,44 +1,27 @@
 name: Server CI
 # This copy is for the branch verify/inbox-reply-withdraw alone and is not for merging. A manual run on that branch
-# runs one go test command once, on the standard hosted Ubuntu runner: the 17 top-level tests of the root assistant
-# package whose names start with TestInboxReplyWithdraw or TestWithdrawnReply. It runs nothing else of the server
-# lane: no shard, no build, no archguard, and it never rewrites a golden file. The database is the lane's own
-# throw-away Postgres fixture (scripts/ci/server.sh), so a test that needs one does not skip. The run reads the
-# repository, uses no secret and writes nothing to it.
+# checks, on the standard hosted Ubuntu runner, the three kinds of test data the withdrawal tool's listing touches,
+# each with its own go test command and its own verdict: the hub's tool listing samples, the assistant's tool list
+# in the three languages, and the prompt size baseline. It runs nothing else of the server lane: no shard, no build,
+# no archguard, and it never rewrites a sample or a baseline. The database is the lane's own throw-away Postgres
+# fixture (scripts/ci/server.sh), so a test that needs one does not skip. The run reads the repository, uses no
+# secret and writes nothing to it.
 on:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: server-${{ github.repository }}-${{ github.ref_name }}-inbox-reply-withdraw
+  group: server-${{ github.repository }}-${{ github.ref_name }}-inbox-reply-withdraw-samples
   cancel-in-progress: false
 jobs:
-  inbox-reply-withdraw:
-    name: Inbox reply draft withdrawal (17 tests)
+  inbox-reply-withdraw-samples:
+    name: Tool listing, language samples and prompt size (4 tests)
     if: ${{ github.ref == 'refs/heads/verify/inbox-reply-withdraw' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      # The server tree of the change under test. This branch adds only this workflow file on top of it.
+      # The server tree of the change under test. This branch changes only this workflow file on top of it.
       SERVER_TREE: fbc42cb25b48b9ef7300f974b07203fe2e1d23bf
-      WITHDRAW_TESTS: >-
-        TestInboxReplyWithdrawOnTheOwnersWords
-        TestInboxReplyWithdrawRefusesEveryOtherCaller
-        TestInboxReplyWithdrawRefusesWhatItWasNotAskedAbout
-        TestInboxReplyWithdrawAfterAKnownFailedSend
-        TestInboxReplyWithdrawAsksTheOwnerWhenTheirWordsDoNotSayIt
-        TestInboxReplyWithdrawCardApprovedAfterTheDraftChanged
-        TestInboxReplyWithdrawRepeated
-        TestInboxReplyWithdrawNotSaved
-        TestInboxReplyWithdrawDuringASend
-        TestInboxReplyWithdrawAndSendNeverBothSucceed
-        TestInboxReplyWithdrawnIsNotDraftedAgainUnasked
-        TestWithdrawnReplyRedraftRefused
-        TestWithdrawnReplySendRefused
-        TestInboxReplyWithdrawRetiresEveryCopy
-        TestInboxReplyWithdrawLeavesANewerDraftsCards
-        TestInboxReplyWithdrawClearsThreeReadBackDrafts
-        TestInboxReplyWithdrawIsAdvertised
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,57 +55,74 @@ jobs:
             -c max_connections=500 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           python3 scripts/ci/postgres.py persona-ci-db-verify "$fixture/database.json"
           echo "CI_DATABASE_FILE=$fixture/database.json" >> "$GITHUB_ENV"
-      - name: Withdrawal tests (root assistant package, 17 tests)
+      - name: Tool listing, language samples and prompt size (4 tests)
         shell: bash
         run: |
           set -euo pipefail
-          unset UPDATE_GOLDEN PERSONA_LIVE_AI
+          unset UPDATE_GOLDEN PROMPT_SIZE_UPDATE PERSONA_LIVE_AI
           GOFLAGS=$(sh scripts/test/go_trimpath.sh --test)
           export GOFLAGS
-          log="$RUNNER_TEMP/withdraw.log"
-          : > "$log"
           cd server
-          # A failing test must not end the step before its exit code and each test's verdict are written down:
-          # the shell runs with -e, so it is off for this one pipeline only.
-          set +e
-          python3 ../scripts/test/server_test_env.py --database-file "$CI_DATABASE_FILE" -- \
-            go test -v -count=1 -timeout=12m ./internal/assistant \
-            -run '^(TestInboxReplyWithdraw|TestWithdrawnReply)' 2>&1 | tee "$log"
-          status=("${PIPESTATUS[@]}")
-          set -e
-          rc=${status[0]}
-          tee_rc=${status[1]}
-          {
-            echo "go test exit code: $rc; log copy (tee) exit code: $tee_rc"
-            echo
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          bad=0
-          for name in $WITHDRAW_TESTS; do
-            if grep -Eq "^--- PASS: $name \(" "$log"; then
-              verdict=PASS
-            elif grep -Eq "^--- FAIL: $name \(" "$log"; then
-              verdict=FAIL
-              bad=1
-            elif grep -Eq "^--- SKIP: $name \(" "$log"; then
-              verdict=SKIP
-              bad=1
-            else
-              verdict="NOT RUN"
-              bad=1
+          failed=0
+          # check <label> <package> <test>...: one go test command for the named top-level tests of one package. It
+          # writes each test's verdict down and marks the step failed, and the checks after it still run.
+          check() {
+            local label=$1 pkg=$2
+            shift 2
+            local log="$RUNNER_TEMP/$label.log" pattern status rc tee_rc bad=0 name verdict ran passed skips
+            pattern="^($(IFS='|'; echo "$*"))\$"
+            : > "$log"
+            echo "::group::$label: go test $pkg -run '$pattern'"
+            # A failing test must not end the step before its exit code and each test's verdict are written down:
+            # the shell runs with -e, so it is off for this one pipeline only.
+            set +e
+            python3 ../scripts/test/server_test_env.py --database-file "$CI_DATABASE_FILE" -- \
+              go test -v -count=1 -timeout=12m "$pkg" -run "$pattern" 2>&1 | tee "$log"
+            status=("${PIPESTATUS[@]}")
+            set -e
+            echo "::endgroup::"
+            rc=${status[0]}
+            tee_rc=${status[1]}
+            {
+              echo "### $label ($pkg)"
+              echo "go test exit code: $rc; log copy (tee) exit code: $tee_rc"
+              echo
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            for name in "$@"; do
+              if grep -Eq "^--- PASS: $name \(" "$log"; then
+                verdict=PASS
+              elif grep -Eq "^--- FAIL: $name \(" "$log"; then
+                verdict=FAIL
+                bad=1
+              elif grep -Eq "^--- SKIP: $name \(" "$log"; then
+                verdict=SKIP
+                bad=1
+              else
+                verdict="NOT RUN"
+                bad=1
+              fi
+              echo "- $verdict: $name" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+            ran=$(grep -Ec '^=== RUN   Test[^/]+$' "$log" || true)
+            passed=$(grep -Ec '^--- PASS: Test' "$log" || true)
+            skips=$(grep -Ec '^[[:blank:]]*--- SKIP: ' "$log" || true)
+            {
+              echo
+              echo "top-level tests started: $ran, passed: $passed of $#; skip lines, subtests included: $skips"
+              echo
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "$skips" -ne 0 ]; then
+              grep -E '^[[:blank:]]*--- SKIP: ' "$log" | sed 's/^/::error::skipped: /'
             fi
-            echo "- $verdict: $name" | tee -a "$GITHUB_STEP_SUMMARY"
-          done
-          ran=$(grep -Ec '^=== RUN   Test[^/]+$' "$log" || true)
-          passed=$(grep -Ec '^--- PASS: Test' "$log" || true)
-          skips=$(grep -Ec '^[[:blank:]]*--- SKIP: ' "$log" || true)
-          {
-            echo
-            echo "top-level tests started: $ran, passed: $passed of 17; skip lines, subtests included: $skips"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ "$skips" -ne 0 ]; then
-            grep -E '^[[:blank:]]*--- SKIP: ' "$log" | sed 's/^/::error::skipped: /'
-          fi
-          if [ "$rc" -ne 0 ] || [ "$tee_rc" -ne 0 ] || [ "$bad" -ne 0 ] || [ "$ran" -ne 17 ] || [ "$passed" -ne 17 ] || [ "$skips" -ne 0 ]; then
-            echo "::error::not every one of the 17 withdrawal tests ran and passed (go test exit code $rc, tee exit code $tee_rc)"
+            if [ "$rc" -ne 0 ] || [ "$tee_rc" -ne 0 ] || [ "$bad" -ne 0 ] || [ "$ran" -ne "$#" ] || [ "$passed" -ne "$#" ] || [ "$skips" -ne 0 ]; then
+              echo "::error::$label: not every named test ran and passed (go test exit code $rc, tee exit code $tee_rc)"
+              failed=1
+            fi
+          }
+          check tool-listing ./internal/hub TestGoldenMCPTools TestHubToolSchemasAreAcceptedByGemini
+          check language-samples ./internal/assistant TestGoldenMCPDiscoveryLanguages
+          check prompt-size ./internal/assistant TestPromptSizeRatchet
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::at least one of the three checks did not pass; see the summary for each test's verdict"
             exit 1
           fi
