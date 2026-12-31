@@ -1,128 +1,752 @@
 name: Server CI
-# This copy is for the branch verify/inbox-reply-withdraw alone and is not for merging. A manual run on that branch
-# checks, on the standard hosted Ubuntu runner, the three kinds of test data the withdrawal tool's listing touches,
-# each with its own go test command and its own verdict: the hub's tool listing samples, the assistant's tool list
-# in the three languages, and the prompt size baseline. It runs nothing else of the server lane: no shard, no build,
-# no archguard, and it never rewrites a sample or a baseline. The database is the lane's own throw-away Postgres
-# fixture (scripts/ci/server.sh), so a test that needs one does not skip. The run reads the repository, uses no
-# secret and writes nothing to it.
+# This copy is for the branch verify/inbox-reply-withdraw alone and is not for merging. One manual run on that
+# branch tests two trees in the same job, on the same hosted runner, with the same Go toolchain, the same module
+# versions, the same helper scripts and the same Postgres image:
+#
+#   original   the commit the change starts from, an ancestor of this branch, checked out from this same clone as
+#              a second working tree (nothing is uploaded apart from the branch): the control;
+#   candidate  this branch's tree.
+#
+# Both trees: the four tests of the tool listing, the language samples and the prompt size, and the architecture
+# guard as the pull request gate runs it. The candidate also: the 17 withdrawal tests and the four small packages.
+# A failing control never stops the candidate's tests. The last step compares the two trees item by item. A test
+# that fails in both trees is reported as such and still counts as a failure, a skipped test is listed apart and is
+# never called passed, and a failure whose cause cannot be compared is marked as not attributable. The run is green
+# only when every candidate test passes and every control could be used. It runs nothing else of the server lane,
+# never rewrites a sample or a baseline, reads the repository, uses no secret and writes nothing to it.
 on:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: server-${{ github.repository }}-${{ github.ref_name }}-inbox-reply-withdraw-samples
+  group: server-${{ github.repository }}-${{ github.ref_name }}-inbox-reply-withdraw-compare
   cancel-in-progress: false
 jobs:
-  inbox-reply-withdraw-samples:
-    name: Tool listing, language samples and prompt size (4 tests)
+  inbox-reply-withdraw-compare:
+    name: Withdrawal change against the original tree
     if: ${{ github.ref == 'refs/heads/verify/inbox-reply-withdraw' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
-      # The server tree of the change under test. This branch changes only this workflow file on top of it.
-      SERVER_TREE: fbc42cb25b48b9ef7300f974b07203fe2e1d23bf
+      # The commit the change starts from and its server tree.
+      ORIGINAL_COMMIT: 9379fec4ee0e33507a38f2f9fc844e40ae4d51b3
+      ORIGINAL_SERVER_TREE: 5b928ab28af98f4b8a8ba05948338d7a86db2096
+      # The server tree of the change under test, with the three language samples fixed.
+      CANDIDATE_SERVER_TREE: 3a761446fcc9bb8a38aa9efa8dd5d6dab10edd3a
+      WITHDRAW_TESTS: >-
+        TestInboxReplyWithdrawOnTheOwnersWords
+        TestInboxReplyWithdrawRefusesEveryOtherCaller
+        TestInboxReplyWithdrawRefusesWhatItWasNotAskedAbout
+        TestInboxReplyWithdrawAfterAKnownFailedSend
+        TestInboxReplyWithdrawAsksTheOwnerWhenTheirWordsDoNotSayIt
+        TestInboxReplyWithdrawCardApprovedAfterTheDraftChanged
+        TestInboxReplyWithdrawRepeated
+        TestInboxReplyWithdrawNotSaved
+        TestInboxReplyWithdrawDuringASend
+        TestInboxReplyWithdrawAndSendNeverBothSucceed
+        TestInboxReplyWithdrawnIsNotDraftedAgainUnasked
+        TestWithdrawnReplyRedraftRefused
+        TestWithdrawnReplySendRefused
+        TestInboxReplyWithdrawRetiresEveryCopy
+        TestInboxReplyWithdrawLeavesANewerDraftsCards
+        TestInboxReplyWithdrawClearsThreeReadBackDrafts
+        TestInboxReplyWithdrawIsAdvertised
+      SMALL_PACKAGES: >-
+        ./internal/assistant/inboxreconcile/
+        ./internal/visiblewrite/
+        ./internal/prompts/
+        ./internal/i18n/
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # The architecture guard computes the merge base of HEAD and the original commit and reads the original
+          # commit's files, so the clone holds the branch down to it: the branch is under ten commits above it.
+          fetch-depth: 30
       - uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod
           cache: false
-      - name: Runner, toolchain and the tree under test
+      - name: Both trees, their dependencies and the fixtures
+        id: prep
         shell: bash
         run: |
           set -euo pipefail
           echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}, ${RUNNER_OS:-unknown} ${RUNNER_ARCH:-unknown}"
           go version
           echo "commit under test: $GITHUB_SHA on $GITHUB_REF_NAME"
-          tree=$(git rev-parse HEAD:server)
-          echo "server tree: $tree" | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ "$tree" != "$SERVER_TREE" ]; then
-            echo "::error::the server tree is $tree, expected $SERVER_TREE"
+
+          bad=0
+          # The original commit must be in the clone as an ancestor of HEAD: the guard's git commands need both.
+          if ! git cat-file -e "$ORIGINAL_COMMIT^{commit}" 2>/dev/null; then
+            echo "::error::the original commit $ORIGINAL_COMMIT is not in the clone (fetch-depth too small)"
             exit 1
           fi
-      - name: Postgres 18 fixture
-        shell: bash
-        run: |
-          set -euo pipefail
+          base=$(git merge-base HEAD "$ORIGINAL_COMMIT" || true)
+          if [ "$base" != "$ORIGINAL_COMMIT" ]; then
+            echo "::error::the merge base of HEAD and the original commit is '$base', expected $ORIGINAL_COMMIT"
+            exit 1
+          fi
+          echo "commits on this branch above the original: $(git rev-list --count "$ORIGINAL_COMMIT..HEAD")"
+
+          # The original tree as a second working tree next to the candidate's.
+          original="$RUNNER_TEMP/original"
+          git worktree add --detach "$original" "$ORIGINAL_COMMIT"
+          got_original=$(git -C "$original" rev-parse HEAD)
+          original_tree=$(git rev-parse "$ORIGINAL_COMMIT:server")
+          candidate_tree=$(git rev-parse HEAD:server)
+          {
+            echo "original commit: $got_original, server tree: $original_tree"
+            echo "candidate commit: $GITHUB_SHA, server tree: $candidate_tree"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$got_original" != "$ORIGINAL_COMMIT" ]; then
+            echo "::error::the original working tree is at $got_original, expected $ORIGINAL_COMMIT"
+            bad=1
+          fi
+          if [ "$original_tree" != "$ORIGINAL_SERVER_TREE" ]; then
+            echo "::error::the original server tree is $original_tree, expected $ORIGINAL_SERVER_TREE"
+            bad=1
+          fi
+          if [ "$candidate_tree" != "$CANDIDATE_SERVER_TREE" ]; then
+            echo "::error::the candidate server tree is $candidate_tree, expected $CANDIDATE_SERVER_TREE"
+            bad=1
+          fi
+          # Same toolchain, same module versions, same helper scripts, same guard: the two trees may differ in
+          # nothing the tests are built, started or judged with.
+          same="server/go.mod server/go.sum sdk/go scripts schema server/internal/archguard"
+          # shellcheck disable=SC2086
+          if ! git diff --quiet "$ORIGINAL_COMMIT" HEAD -- $same; then
+            echo "::error::the two trees differ in what the tests are built or judged with:"
+            # shellcheck disable=SC2086
+            git diff --stat "$ORIGINAL_COMMIT" HEAD -- $same
+            bad=1
+          fi
+          echo "files that differ between the two trees:"
+          git diff --stat "$ORIGINAL_COMMIT" HEAD
+          [ "$bad" -eq 0 ] || exit 1
+
+          # One throw-away Postgres per tree, as scripts/ci/server.sh starts it, so neither run sees the other's rows.
           fixture=$(mktemp -d "$RUNNER_TEMP/persona-ci-db.XXXXXX")
-          # As scripts/ci/server.sh starts it: a disposable test database needs no durability.
-          docker run --detach --name persona-ci-db-verify \
-            -e POSTGRES_USER=persona -e POSTGRES_PASSWORD=ci-only -e POSTGRES_DB=persona_test \
-            -p 127.0.0.1::5432 postgres:18-alpine \
-            -c max_connections=500 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
-          python3 scripts/ci/postgres.py persona-ci-db-verify "$fixture/database.json"
-          echo "CI_DATABASE_FILE=$fixture/database.json" >> "$GITHUB_ENV"
-      - name: Tool listing, language samples and prompt size (4 tests)
-        shell: bash
-        run: |
-          set -euo pipefail
-          unset UPDATE_GOLDEN PROMPT_SIZE_UPDATE PERSONA_LIVE_AI
-          GOFLAGS=$(sh scripts/test/go_trimpath.sh --test)
-          export GOFLAGS
-          cd server
-          failed=0
-          # check <label> <package> <test>...: one go test command for the named top-level tests of one package. It
-          # writes each test's verdict down and marks the step failed, and the checks after it still run.
-          check() {
-            local label=$1 pkg=$2
-            shift 2
-            local log="$RUNNER_TEMP/$label.log" pattern status rc tee_rc bad=0 name verdict ran passed skips
+          for tree in original candidate; do
+            docker run --detach --name "persona-ci-db-$tree" \
+              -e POSTGRES_USER=persona -e POSTGRES_PASSWORD=ci-only -e POSTGRES_DB=persona_test \
+              -p 127.0.0.1::5432 postgres:18-alpine \
+              -c max_connections=500 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+            python3 scripts/ci/postgres.py "persona-ci-db-$tree" "$fixture/$tree.json"
+          done
+          docker inspect --format '{{.Name}} {{.Image}}' persona-ci-db-original persona-ci-db-candidate
+
+          results="$RUNNER_TEMP/results"
+          mkdir -p "$results"
+          : > "$results/manifest.tsv"
+          {
+            echo "ORIGINAL_DIR=$original"
+            echo "DB_ORIGINAL=$fixture/original.json"
+            echo "DB_CANDIDATE=$fixture/candidate.json"
+            echo "RESULTS=$results"
+          } >> "$GITHUB_ENV"
+
+          cat > "$RUNNER_TEMP/check.sh" <<'CHECK_SH_END'
+          # Sourced by the test steps. Each function runs one go test command for one tree with that tree's own scripts,
+          # keeps the raw log and the exit codes under $RESULTS, records the check in the manifest and lets verdicts.py
+          # judge it. It sets check_failed to that judgement's exit code and never ends the step itself.
+          #   role control: the original tree; only a control that cannot be used fails.
+          #   role strict:  the candidate; anything short of a pass fails.
+
+          # run_named <tree> <dir> <role> <label> <package> <test>...
+          # go test -v for the named top-level tests of one package, through the lane's test environment and database.
+          run_named() {
+            local tree=$1 dir=$2 role=$3 label=$4 pkg=$5
+            shift 5
+            local log="$RESULTS/$tree.$label.log" db pattern status
+            check_failed=1
+            case $tree in
+              original) db=$DB_ORIGINAL ;;
+              candidate) db=$DB_CANDIDATE ;;
+              *) echo "::error::unknown tree $tree"; return 0 ;;
+            esac
             pattern="^($(IFS='|'; echo "$*"))\$"
             : > "$log"
-            echo "::group::$label: go test $pkg -run '$pattern'"
-            # A failing test must not end the step before its exit code and each test's verdict are written down:
-            # the shell runs with -e, so it is off for this one pipeline only.
+            echo "::group::$tree $label: go test -v $pkg -run '$pattern'"
+            # A failing test must not end the step before its exit code is written down: the shell runs with -e, so it is
+            # off for this one pipeline only.
             set +e
-            python3 ../scripts/test/server_test_env.py --database-file "$CI_DATABASE_FILE" -- \
-              go test -v -count=1 -timeout=12m "$pkg" -run "$pattern" 2>&1 | tee "$log"
+            (
+              unset UPDATE_GOLDEN PROMPT_SIZE_UPDATE PERSONA_LIVE_AI CI_BASE_SHA
+              cd "$dir/server" &&
+                GOFLAGS=$(sh ../scripts/test/go_trimpath.sh --test) &&
+                export GOFLAGS &&
+                python3 ../scripts/test/server_test_env.py --database-file "$db" -- \
+                  go test -v -count=1 -timeout=12m "$pkg" -run "$pattern"
+            ) 2>&1 | tee "$log"
             status=("${PIPESTATUS[@]}")
             set -e
             echo "::endgroup::"
-            rc=${status[0]}
-            tee_rc=${status[1]}
-            {
-              echo "### $label ($pkg)"
-              echo "go test exit code: $rc; log copy (tee) exit code: $tee_rc"
-              echo
-            } | tee -a "$GITHUB_STEP_SUMMARY"
-            for name in "$@"; do
-              if grep -Eq "^--- PASS: $name \(" "$log"; then
-                verdict=PASS
-              elif grep -Eq "^--- FAIL: $name \(" "$log"; then
-                verdict=FAIL
-                bad=1
-              elif grep -Eq "^--- SKIP: $name \(" "$log"; then
-                verdict=SKIP
-                bad=1
-              else
-                verdict="NOT RUN"
-                bad=1
-              fi
-              echo "- $verdict: $name" | tee -a "$GITHUB_STEP_SUMMARY"
-            done
-            ran=$(grep -Ec '^=== RUN   Test[^/]+$' "$log" || true)
-            passed=$(grep -Ec '^--- PASS: Test' "$log" || true)
-            skips=$(grep -Ec '^[[:blank:]]*--- SKIP: ' "$log" || true)
-            {
-              echo
-              echo "top-level tests started: $ran, passed: $passed of $#; skip lines, subtests included: $skips"
-              echo
-            } | tee -a "$GITHUB_STEP_SUMMARY"
-            if [ "$skips" -ne 0 ]; then
-              grep -E '^[[:blank:]]*--- SKIP: ' "$log" | sed 's/^/::error::skipped: /'
-            fi
-            if [ "$rc" -ne 0 ] || [ "$tee_rc" -ne 0 ] || [ "$bad" -ne 0 ] || [ "$ran" -ne "$#" ] || [ "$passed" -ne "$#" ] || [ "$skips" -ne 0 ]; then
-              echo "::error::$label: not every named test ran and passed (go test exit code $rc, tee exit code $tee_rc)"
-              failed=1
-            fi
+            printf '%s\t%s\tnamed\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+              "$tree" "$label" "$role" "$dir" "$pkg" "${status[0]}" "${status[1]}" "$*" >> "$RESULTS/manifest.tsv"
+            set +e
+            python3 "$RUNNER_TEMP/verdicts.py" judge "$tree" "$label"
+            check_failed=$?
+            set -e
+            return 0
           }
-          check tool-listing ./internal/hub TestGoldenMCPTools TestHubToolSchemasAreAcceptedByGemini
-          check language-samples ./internal/assistant TestGoldenMCPDiscoveryLanguages
-          check prompt-size ./internal/assistant TestPromptSizeRatchet
-          if [ "$failed" -ne 0 ]; then
-            echo "::error::at least one of the three checks did not pass; see the summary for each test's verdict"
+
+          # run_packages <tree> <dir> <role> <label> <how> <package>...
+          # go test -json for whole packages. how is "lane" (the lane's test environment and database, as run_named) or
+          # "guard" (the pull request gate's own command for the architecture guard: no wrapper, CI_BASE_SHA set to the
+          # original commit, after the gate's download of the extension modules' dependencies).
+          run_packages() {
+            local tree=$1 dir=$2 role=$3 label=$4 how=$5
+            shift 5
+            local log="$RESULTS/$tree.$label.log" err="$RESULTS/$tree.$label.stderr.log" db rc
+            check_failed=1
+            case $tree in
+              original) db=$DB_ORIGINAL ;;
+              candidate) db=$DB_CANDIDATE ;;
+              *) echo "::error::unknown tree $tree"; return 0 ;;
+            esac
+            : > "$log"
+            : > "$err"
+            echo "::group::$tree $label: go test -json $* ($how)"
+            set +e
+            (
+              unset UPDATE_GOLDEN PROMPT_SIZE_UPDATE PERSONA_LIVE_AI CI_BASE_SHA
+              case $how in
+                lane)
+                  cd "$dir/server" &&
+                    GOFLAGS=$(sh ../scripts/test/go_trimpath.sh --test) &&
+                    export GOFLAGS &&
+                    python3 ../scripts/test/server_test_env.py --database-file "$db" -- \
+                      go test -json -count=1 -timeout=12m "$@"
+                  ;;
+                guard)
+                  cd "$dir" &&
+                    bash scripts/ci/cache-extension-deps.sh >&2 &&
+                    cd server &&
+                    CI_BASE_SHA=$ORIGINAL_COMMIT go test -json -count=1 -trimpath "$@"
+                  ;;
+                *) echo "unknown way to run: $how" >&2; exit 2 ;;
+              esac
+            ) > "$log" 2> "$err"
+            rc=$?
+            set -e
+            echo "go test exit code: $rc; $(wc -l < "$log") lines of events; last lines of its error output:"
+            tail -n 15 "$err"
+            echo "::endgroup::"
+            printf '%s\t%s\tpackages\t%s\t%s\t%s\t%s\t0\t%s\n' \
+              "$tree" "$label" "$role" "$dir" "$*" "$rc" "$*" >> "$RESULTS/manifest.tsv"
+            set +e
+            python3 "$RUNNER_TEMP/verdicts.py" judge "$tree" "$label"
+            check_failed=$?
+            set -e
+            return 0
+          }
+          CHECK_SH_END
+          cat > "$RUNNER_TEMP/verdicts.py" <<'VERDICTS_PY_END'
+          #!/usr/bin/env python3
+          """Judge the go test logs of the verification run and compare the two trees.
+
+              verdicts.py judge <tree> <label>   one check: print each result, append it to the summary, exit by the step's rule
+              verdicts.py conclude               every check: compare the candidate with the original, exit 1 unless it passed
+
+          Both commands read $RESULTS/manifest.tsv and the logs next to it through the same code, so a step and the final
+          table can never disagree. A check is "named" (go test -v, a fixed list of top-level tests, a skip is a failure) or
+          "packages" (go test -json, a list of packages, every test in them, skips listed apart and never called passed).
+          A control check (the original tree) fails its step only when it cannot be used as a control.
+          """
+          import difflib
+          import json
+          import os
+          import re
+          import sys
+
+          RESULTS = os.environ.get("RESULTS", "")
+          REQUIRED = {
+              "candidate": ["withdrawal", "tool-listing", "language-samples", "prompt-size", "small-packages", "archguard"],
+              "original": ["tool-listing", "language-samples", "prompt-size", "archguard"],
+          }
+          HEADER = re.compile(r"^\s+(\S+\.go):\d+: (.*)$")
+          STARTED = re.compile(r"^=== RUN\s+(\S+)")
+          VERDICT = re.compile(r"^(\s*)--- (PASS|FAIL|SKIP): (\S+) \(")
+          STOP = re.compile(r"^(\s*--- (PASS|FAIL|SKIP): |=== |FAIL|PASS$|ok  )")
+          ABNORMAL = re.compile(r"^(panic: |fatal error: |WARNING: DATA RACE|signal: |FAIL\s+\S+\s+\[(build|setup) failed\])")
+          WORD = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP"}
+
+
+          def item():
+              return {"verdict": "NO VERDICT", "skips": 0, "said": []}
+
+
+          def messages(lines):
+              """What a test reported, one list a message: its text without the line number, then either the lines a sample
+              lacks or has too much (without their position, so two trees whose lists differ elsewhere still agree when the
+              same sample is stale in the same way) or the message's own further lines."""
+              out, i = [], 0
+              while i < len(lines):
+                  m = HEADER.match(lines[i])
+                  if not m:
+                      i += 1
+                      continue
+                  j, block = i + 1, []
+                  while j < len(lines) and not HEADER.match(lines[j]) and not STOP.match(lines[j]):
+                      block.append(lines[j])
+                      j += 1
+                  said = [m.group(1).rsplit("/", 1)[-1] + ": " + m.group(2)]
+                  marks = [b.strip() for b in block]
+                  if "--- got ---" in marks and "--- want ---" in marks and marks.index("--- got ---") < marks.index("--- want ---"):
+                      g, w = marks.index("--- got ---"), marks.index("--- want ---")
+                      for d in difflib.unified_diff(block[w + 1:], block[g + 1:w], n=0, lineterm=""):
+                          if d[:1] in "+-" and d[:3] not in ("+++", "---"):
+                              said.append(d[:1] + d[1:].strip())
+                  else:
+                      said.extend(b for b in marks if b)
+                  out.append(said)
+                  i = j
+              return out
+
+
+          def parse_text(path, strip):
+              """A go test -v log: every top-level test, keyed by its name."""
+              items, lines_of, abnormal, current = {}, {}, [], None
+              with open(path, encoding="utf-8", errors="replace") as f:
+                  for raw in f:
+                      line = raw.rstrip("\n").replace(strip, "")
+                      if ABNORMAL.match(line):
+                          abnormal.append(line.strip()[:200])
+                      m = STARTED.match(line)
+                      if m:
+                          current = m.group(1).split("/")[0]
+                          items.setdefault(current, item())
+                          continue
+                      m = VERDICT.match(line)
+                      if m:
+                          found = items.setdefault(m.group(3).split("/")[0], item())
+                          if "/" in m.group(3) or m.group(1):
+                              found["skips"] += m.group(2) == "SKIP"
+                          else:
+                              found["verdict"] = m.group(2)
+                      if current is not None:
+                          lines_of.setdefault(current, []).append(line)
+              for name, lines in lines_of.items():
+                  items[name]["said"] = messages(lines)
+              return items, {}, abnormal, 0
+
+
+          def parse_json(path, strip, module):
+              """A go test -json log: every top-level test, keyed "<package>.<test>", and each package's own result."""
+              items, lines_of, packages, abnormal, noise, events = {}, {}, {}, [], 0, 0
+
+              def short(pkg):
+                  return pkg[len(module) + 1:] if pkg.startswith(module + "/") else pkg
+
+              with open(path, encoding="utf-8", errors="replace") as f:
+                  for raw in f:
+                      text = raw.strip()
+                      if not text:
+                          continue
+                      try:
+                          e = json.loads(text) if text.startswith("{") else None
+                      except ValueError:
+                          e = None
+                      if not isinstance(e, dict) or "Action" not in e:
+                          noise += 1
+                          continue
+                      events += 1
+                      action, test = e["Action"], e.get("Test")
+                      pkg = short(e.get("Package") or e.get("ImportPath") or "?")
+                      if action == "build-fail" or e.get("FailedBuild"):
+                          abnormal.append(f"build failed: {pkg}")
+                      if action == "output":
+                          line = e.get("Output", "").rstrip("\n").replace(strip, "")
+                          if ABNORMAL.match(line):
+                              abnormal.append(line.strip()[:200])
+                          if test:
+                              lines_of.setdefault(pkg + "." + test.split("/")[0], []).append(line)
+                          continue
+                      if test is None:
+                          if action in WORD:
+                              packages[pkg] = WORD[action]
+                          elif action == "start":
+                              packages.setdefault(pkg, "NO RESULT")
+                          continue
+                      found = items.setdefault(pkg + "." + test.split("/")[0], item())
+                      if action in WORD:
+                          if "/" in test:
+                              found["skips"] += action == "skip"
+                          else:
+                              found["verdict"] = WORD[action]
+              for key, lines in lines_of.items():
+                  if key in items:
+                      items[key]["said"] = messages(lines)
+              if not events:
+                  abnormal.append("no go test event in the log")
+              return items, packages, sorted(set(abnormal)), noise
+
+
+          def load(row):
+              """One check with everything decided about it: its items, what keeps it from a clean pass (problems), what
+              makes it useless as a control (unusable) and what it skipped."""
+              tree, label, kind, role, tree_dir, pkg, rc, tee, expected = row
+              check = {"tree": tree, "label": label, "kind": kind, "role": role, "pkg": pkg, "rc": int(rc), "tee": int(tee),
+                       "expected": expected.split(), "problems": [], "unusable": [], "skipped": [], "noise": 0, "packages": {}}
+              log = os.path.join(RESULTS, f"{tree}.{label}.log")
+              strip = tree_dir.rstrip("/") + "/"
+              if kind == "named":
+                  found, _, abnormal, _ = parse_text(log, strip)
+                  check["items"] = {name: found.get(name, dict(item(), verdict="NOT RUN")) for name in check["expected"]}
+              else:
+                  module = "?"
+                  with open(os.path.join(tree_dir, "server", "go.mod"), encoding="utf-8") as f:
+                      for line in f:
+                          if line.startswith("module "):
+                              module = line.split()[1]
+                              break
+                  check["items"], check["packages"], abnormal, check["noise"] = parse_json(log, strip, module)
+                  wanted_names = set()
+                  for arg in check["expected"]:
+                      want = arg.strip("/")
+                      want = want[2:] if want.startswith("./") else want
+                      want = want[:-4] if want.endswith("/...") else want  # a pattern must at least report its own root
+                      wanted_names.add(want)
+                      check["packages"].setdefault(want, "MISSING")
+                  for name, state in sorted(check["packages"].items()):
+                      wanted = name in wanted_names
+                      if wanted and state == "PASS" and not any(key.startswith(name + ".") for key in check["items"]):
+                          check["problems"].append(f"package {name}: passed without running a test")
+                          check["unusable"].append(f"package {name}: passed without running a test")
+                      if state == "FAIL":
+                          check["problems"].append(f"package {name}: FAIL")
+                      elif state in ("MISSING", "NO RESULT") or (state == "SKIP" and wanted):
+                          what = {"MISSING": "no result line", "NO RESULT": "started, no result", "SKIP": "no tests ran"}[state]
+                          check["problems"].append(f"package {name}: {what}")
+                          check["unusable"].append(f"package {name}: {what}")
+              for line in abnormal:
+                  check["problems"].append(f"log: {line}")
+                  check["unusable"].append(f"log: {line}")
+              if check["tee"] != 0:
+                  check["problems"].append(f"log copy exit code {check['tee']}")
+                  check["unusable"].append(f"log copy exit code {check['tee']}")
+              for key, it in sorted(check["items"].items()):
+                  if it["verdict"] == "FAIL":
+                      check["problems"].append(f"{key}: FAIL")
+                  elif it["verdict"] in ("NOT RUN", "NO VERDICT"):
+                      check["problems"].append(f"{key}: {it['verdict']}")
+                      check["unusable"].append(f"{key}: {it['verdict']}")
+                  if it["verdict"] == "SKIP" or it["skips"]:
+                      note = key + ("" if it["verdict"] == "SKIP" else f" ({it['skips']} skipped inside, verdict {it['verdict']})")
+                      check["skipped"].append(note)
+                      if kind == "named":
+                          check["problems"].append(f"{note}: skipped")
+                          check["unusable"].append(f"{note}: skipped")
+              if check["rc"] != 0 and not check["problems"]:
+                  check["problems"].append(f"go test exit code {check['rc']} with no failing test in the log")
+                  check["unusable"].append(f"go test exit code {check['rc']} with no failing test in the log")
+              if check["rc"] == 0 and any(it["verdict"] == "FAIL" for it in check["items"].values()):
+                  check["problems"].append("go test exit code 0 although a test failed")
+                  check["unusable"].append("go test exit code 0 although a test failed")
+              return check
+
+
+          def rows():
+              out = []
+              with open(os.path.join(RESULTS, "manifest.tsv"), encoding="utf-8") as f:
+                  for raw in f:
+                      fields = raw.rstrip("\n").split("\t")
+                      if len(fields) == 9:
+                          out.append(fields)
+              return out
+
+
+          def emit(lines):
+              text = "\n".join(lines)
+              print(text)
+              summary = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary:
+                  with open(summary, "a", encoding="utf-8") as f:
+                      f.write(text + "\n")
+
+
+          def judge(tree, label):
+              match = [r for r in rows() if r[0] == tree and r[1] == label]
+              if not match:
+                  emit([f"### {tree}: {label}", "no manifest row: the check did not run"])
+                  return 1
+              check = load(match[-1])
+              out = [f"### {tree}: {label} ({check['pkg']})",
+                     f"go test exit code: {check['rc']}; log copy exit code: {check['tee']}", ""]
+              counts = {}
+              for it in check["items"].values():
+                  counts[it["verdict"]] = counts.get(it["verdict"], 0) + 1
+              if check["kind"] == "named":
+                  for name in check["expected"]:
+                      it = check["items"][name]
+                      out.append(f"- {it['verdict']}: {name}" + (f" ({it['skips']} skipped inside)" if it["skips"] else ""))
+              else:
+                  for name, result in sorted(check["packages"].items()):
+                      out.append(f"- package {name}: {result}")
+                  for key, it in sorted(check["items"].items()):
+                      if it["verdict"] not in ("PASS", "SKIP"):
+                          out.append(f"- {it['verdict']}: {key}")
+                  if check["noise"]:
+                      out.append(f"- {check['noise']} line(s) of the log are not go test events")
+              out += ["", "tests: " + ", ".join(f"{n} {v}" for v, n in sorted(counts.items())) if counts else "tests: none"]
+              if check["skipped"]:
+                  out += ["", f"skipped, not counted as passed ({len(check['skipped'])}):"]
+                  out += [f"- {s}" for s in check["skipped"][:60]]
+                  if len(check["skipped"]) > 60:
+                      out.append(f"- ... {len(check['skipped']) - 60} more in the log")
+              if check["problems"]:
+                  out += ["", f"not a pass ({len(check['problems'])}):"] + [f"- {p}" for p in check["problems"][:60]]
+              if check["role"] == "control":
+                  if check["unusable"]:
+                      out += ["", "CONTROL NOT USABLE: " + "; ".join(check["unusable"][:10])]
+                  else:
+                      fails = sum(1 for it in check["items"].values() if it["verdict"] == "FAIL")
+                      out += ["", f"CONTROL USABLE: {fails} failing test(s) recorded, {len(check['skipped'])} skipped"]
+                  emit(out + [""])
+                  return 1 if check["unusable"] else 0
+              # The candidate: the same reading the final table makes, against the control when it has already run.
+              control = [r for r in rows() if r[0] == "original" and r[1] == label]
+              table, failed, skipped, _ = review(check, load(control[-1]) if control else None)
+              if failed:
+                  out += ["", f"read against the original tree ({len(failed)} finding(s)):"]
+                  out += [f"- {key}: {reading}" for key, _, _, reading in table if reading != "runs only with the change"][:60]
+              if skipped:
+                  out += ["", f"skipped and left out of the verdict ({len(skipped)}):"] + [f"- {s}" for s in skipped[:60]]
+              out += ["", verdict_word(failed, skipped)]
+              emit(out + [""])
+              return 1 if failed else 0
+
+
+          def verdict_word(failed, skipped):
+              if failed:
+                  return "FAILED"
+              if skipped:
+                  return f"NO FAILURE, {len(skipped)} SKIPPED: not a full pass"
+              return "PASSED: every test ran and passed, none skipped"
+
+
+          def attribute(key, mine, theirs, control):
+              """Why a candidate item that is not a clean pass is so, as far as the control can tell."""
+              if mine["verdict"] != "FAIL":
+                  return f"no pass verdict on the candidate ({mine['verdict']})"
+              if control is None:
+                  return "fails; no control was run for this check: cannot attribute"
+              if control["unusable"]:
+                  return "fails; the control is incomplete (" + control["unusable"][0] + "): cannot attribute"
+              if theirs is None:
+                  return "fails; the original tree has no such test: cannot attribute"
+              if theirs["verdict"] == "PASS" and not theirs["skips"]:
+                  return "fails only with the change"
+              if theirs["verdict"] != "FAIL":
+                  return f"fails; the original tree's verdict is {theirs['verdict']}: cannot attribute"
+              if mine["skips"] or theirs["skips"]:
+                  return "fails in both trees, with skipped parts: cannot attribute"
+              if not mine["said"] or not theirs["said"]:
+                  side = "either tree" if not mine["said"] and not theirs["said"] else ("the candidate" if not mine["said"] else "the original tree")
+                  return f"fails in both trees, but no diagnostic was read from {side}: cannot attribute"
+              if mine["said"] == theirs["said"]:
+                  return (f"fails in both trees with the same {len(mine['said'])} message(s): present before the change, "
+                          "still not a pass")
+              return "fails in both trees and the messages differ: the change alters this failure"
+
+
+          def review(mine, control):
+              """Everything that keeps one candidate check from a clean pass, read against its control when there is one:
+              table rows (item, original, candidate, reading), the findings, the skips that are listed apart, and details.
+              The check's own step and the final table both call this, so they cannot disagree."""
+              label, table, failed, skipped, detail = mine["label"], [], [], [], []
+              usable = control is not None and not control["unusable"]
+              for key, it in sorted(mine["items"].items()):
+                  theirs = control["items"].get(key) if control else None
+                  if it["verdict"] == "PASS" and not it["skips"]:
+                      if usable and mine["kind"] == "packages" and theirs is None:
+                          table.append((key, "absent", "PASS", "runs only with the change"))
+                      continue
+                  ov = "not asked" if control is None else ("absent" if theirs is None else theirs["verdict"])
+                  cv = it["verdict"] + (f", {it['skips']} skipped inside" if it["skips"] else "")
+                  partial = it["verdict"] == "PASS" and it["skips"]
+                  if mine["kind"] == "packages" and (it["verdict"] == "SKIP" or partial):
+                      what = key if it["verdict"] == "SKIP" else f"{key} ({it['skips']} skipped inside)"
+                      if control is None:
+                          skipped.append(f"{label}: {what} (no control for this check)")
+                          continue
+                      same = theirs is not None and theirs["verdict"] == it["verdict"] and theirs["skips"] == it["skips"]
+                      if same and usable:
+                          skipped.append(f"{label}: {what} (the same in both trees)")
+                          continue
+                      reading = ("skipped with the change, not skipped the same way before it: not a pass" if usable
+                                 else "skipped, and the control is incomplete: cannot attribute, not a pass")
+                  elif partial:
+                      reading = "passes with skipped parts: not a full pass"
+                  else:
+                      reading = attribute(key, it, theirs, control)
+                      if reading.endswith("alters this failure"):
+                          a = [line for said in theirs["said"] for line in said]
+                          b = [line for said in it["said"] for line in said]
+                          diff = list(difflib.unified_diff(a, b, "original", "candidate", n=1, lineterm=""))
+                          detail += [f"#### {label}: {key}, what the two trees report", "```"] + [d[:300] for d in diff[:80]]
+                          detail += ([f"... {len(diff) - 80} more lines in the logs"] if len(diff) > 80 else []) + ["```"]
+                  table.append((key, ov, cv, reading))
+                  failed.append(key)
+              if usable and mine["kind"] == "packages":
+                  for key, theirs in sorted(control["items"].items()):
+                      if key not in mine["items"]:
+                          table.append((key, theirs["verdict"], "absent", "ran before the change, not with it"))
+                          failed.append(f"{key} did not run")
+              for problem in mine["problems"]:
+                  covered = any(problem.startswith(f + ":") or problem.startswith(f + " (") for f in failed)
+                  if problem.startswith("package ") and problem.endswith(": FAIL"):
+                      # A package that fails because of a test already listed is not a second finding.
+                      covered = covered or any(f.startswith(problem[len("package "):-len(": FAIL")] + ".") for f in failed)
+                  if not covered:
+                      table.append((problem, "", "", "not a pass"))
+                      failed.append(problem)
+              return table, failed, skipped, detail
+
+
+          def conclude():
+              checks = {(c["tree"], c["label"]): c for c in map(load, rows())}
+              reviews = {label: review(checks[("candidate", label)], checks.get(("original", label)))
+                         for label in REQUIRED["candidate"] if ("candidate", label) in checks}
+              out = ["### The two trees", "", "| check | original | candidate |", "| --- | --- | --- |"]
+              failed, skipped, detail = [], [], []
+              for label in REQUIRED["candidate"]:
+                  mine, control = checks.get(("candidate", label)), checks.get(("original", label))
+                  if label in REQUIRED["original"]:
+                      if control is None:
+                          ctl = "NOT RUN"
+                          failed.append(f"{label}: the control did not run")
+                      elif control["unusable"]:
+                          ctl = "NOT USABLE"
+                          failed.append(f"{label}: the control is not usable ({control['unusable'][0]})")
+                      else:
+                          fails = sum(1 for it in control["items"].values() if it["verdict"] == "FAIL")
+                          ctl = f"usable, {fails} failing, {len(control['skipped'])} skipped"
+                  else:
+                      ctl = "not asked"
+                  if mine is None:
+                      failed.append(f"{label}: did not run on the candidate")
+                      out.append(f"| {label} | {ctl} | NOT RUN |")
+                      continue
+                  _, mine_failed, mine_skipped, _ = reviews[label]
+                  word = "FAILED" if mine_failed else ("NO FAILURE, WITH SKIPS" if mine_skipped else "PASSED")
+                  out.append(f"| {label} | {ctl} | {word} (exit code {mine['rc']}) |")
+              out += ["", "### Candidate results that are not a clean pass", "",
+                      "| check | item | original | candidate | reading |", "| --- | --- | --- | --- | --- |"]
+              for label in REQUIRED["candidate"]:
+                  if label not in reviews:
+                      continue
+                  table, mine_failed, mine_skipped, mine_detail = reviews[label]
+                  out += [f"| {label} | {key} | {ov} | {cv} | {reading} |" for key, ov, cv, reading in table]
+                  failed += [f"{label}: {f}" for f in mine_failed]
+                  skipped += mine_skipped
+                  detail += mine_detail
+              out += [""] + detail
+              if skipped:
+                  out += ["", f"### Skipped, not counted as passed ({len(skipped)})", ""] + [f"- {s}" for s in skipped[:80]]
+                  if len(skipped) > 80:
+                      out.append(f"- ... {len(skipped) - 80} more in the logs")
+              out.append("")
+              if failed:
+                  out.append(f"Result: NOT PASSED. {len(failed)} finding(s): " + "; ".join(failed[:40]))
+                  out.append("A failure the original tree shares is reported as such above and is still a failure here.")
+              elif skipped:
+                  out.append(f"Result: no failure, {len(skipped)} test(s) skipped and listed above. This is not a full pass.")
+              else:
+                  out.append("Result: every candidate test ran and passed, none skipped.")
+              emit(out)
+              if failed:
+                  print("::error::the candidate did not pass; a failure shared with the original tree is not a pass")
+              return 1 if failed else 0
+
+
+          if __name__ == "__main__":
+              if len(sys.argv) == 4 and sys.argv[1] == "judge":
+                  sys.exit(judge(sys.argv[2], sys.argv[3]))
+              if len(sys.argv) == 2 and sys.argv[1] == "conclude":
+                  sys.exit(conclude())
+              sys.exit("usage: verdicts.py judge <tree> <label> | verdicts.py conclude")
+          VERDICTS_PY_END
+          bash -n "$RUNNER_TEMP/check.sh"
+          python3 -m py_compile "$RUNNER_TEMP/verdicts.py"
+      - name: Original tree, the control, tool listing, language samples and prompt size (4 tests)
+        id: original
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/check.sh"
+          unusable=0
+          run_named original "$ORIGINAL_DIR" control tool-listing ./internal/hub TestGoldenMCPTools TestHubToolSchemasAreAcceptedByGemini
+          [ "$check_failed" -eq 0 ] || unusable=1
+          run_named original "$ORIGINAL_DIR" control language-samples ./internal/assistant TestGoldenMCPDiscoveryLanguages
+          [ "$check_failed" -eq 0 ] || unusable=1
+          run_named original "$ORIGINAL_DIR" control prompt-size ./internal/assistant TestPromptSizeRatchet
+          [ "$check_failed" -eq 0 ] || unusable=1
+          # The control's failures are what this step is here to record; only a control that cannot be used is an error.
+          if [ "$unusable" -ne 0 ]; then
+            echo "::error::a control cannot be used: see CONTROL NOT USABLE above"
             exit 1
           fi
+      - name: Original tree, the control, architecture guard
+        id: original-guard
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/check.sh"
+          run_packages original "$ORIGINAL_DIR" control archguard guard ./internal/archguard/...
+          if [ "$check_failed" -ne 0 ]; then
+            echo "::error::the architecture guard's control cannot be used: see CONTROL NOT USABLE above"
+            exit 1
+          fi
+      - name: Candidate, the 17 withdrawal tests
+        id: withdrawal
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/check.sh"
+          # shellcheck disable=SC2086
+          run_named candidate "$GITHUB_WORKSPACE" strict withdrawal ./internal/assistant $WITHDRAW_TESTS
+          [ "$check_failed" -eq 0 ] || exit 1
+      - name: Candidate, tool listing, language samples and prompt size (4 tests)
+        id: samples
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/check.sh"
+          failed=0
+          run_named candidate "$GITHUB_WORKSPACE" strict tool-listing ./internal/hub TestGoldenMCPTools TestHubToolSchemasAreAcceptedByGemini
+          [ "$check_failed" -eq 0 ] || failed=1
+          run_named candidate "$GITHUB_WORKSPACE" strict language-samples ./internal/assistant TestGoldenMCPDiscoveryLanguages
+          [ "$check_failed" -eq 0 ] || failed=1
+          run_named candidate "$GITHUB_WORKSPACE" strict prompt-size ./internal/assistant TestPromptSizeRatchet
+          [ "$check_failed" -eq 0 ] || failed=1
+          [ "$failed" -eq 0 ] || exit 1
+      - name: Candidate, the four small packages
+        id: small
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/check.sh"
+          # shellcheck disable=SC2086
+          run_packages candidate "$GITHUB_WORKSPACE" strict small-packages lane $SMALL_PACKAGES
+          [ "$check_failed" -eq 0 ] || exit 1
+      - name: Candidate, architecture guard
+        id: guard
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/check.sh"
+          run_packages candidate "$GITHUB_WORKSPACE" strict archguard guard ./internal/archguard/...
+          [ "$check_failed" -eq 0 ] || exit 1
+      - name: Compare the two trees and conclude
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$RUNNER_TEMP/verdicts.py" conclude
